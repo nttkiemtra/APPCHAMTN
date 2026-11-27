@@ -1,0 +1,1364 @@
+import React, { useEffect, useState } from 'react';
+import {
+  Plus,
+  Sparkles,
+  Check,
+  AlertCircle,
+  RotateCcw,
+  Calendar,
+  Copy,
+  Pencil,
+  Trash2,
+  FileSpreadsheet,
+  Lock
+} from 'lucide-react';
+import { AnswerKeyData, ExamSession, ExamTemplate, Language, SessionScoringConfig } from '../types';
+import { parseAnswerKeyFromRawText } from '../services/gemini';
+import {
+  createDefaultFirstOptionKey,
+  createInitialSessionAnswerKeys,
+  extractTemplateScoringConfig,
+  mergeTemplateWithScoring,
+  mergeClassLists,
+  parseClassListInput
+} from '../services/omr';
+import { appAlert, appConfirm, appToast } from '../services/dialogService';
+import { SessionScoringBar } from './SessionScoringBar';
+
+interface AnswerKeysTabProps {
+  language: Language;
+  sessions: ExamSession[];
+  activeSessionId: string;
+  onSelectSession: (sessionId: string) => void;
+  onChangeSessionTemplate?: (sessionId: string, templateId: string) => void;
+  onUpdateSessionMeta?: (
+    sessionId: string,
+    updates: Partial<Pick<ExamSession, 'name' | 'academicYear' | 'semester' | 'subject' | 'templateId'>>
+  ) => void;
+  onUpdateSessionScoring?: (
+    sessionId: string,
+    templateId: string,
+    scoring: SessionScoringConfig
+  ) => void;
+  onOpenNewSessionModal?: () => void;
+  templates: ExamTemplate[];
+  fallbackAnswerKeys: Record<string, AnswerKeyData>;
+  activeTemplate: ExamTemplate;
+  onUpdateSessionAnswerKeys: (
+    sessionId: string,
+    keys: Record<string, AnswerKeyData>,
+    markConfigured?: boolean,
+    preferredDefaultCode?: string
+  ) => void;
+  onOpenScannerTab?: () => void;
+}
+
+export const AnswerKeysTab: React.FC<AnswerKeysTabProps> = ({
+  language,
+  sessions,
+  activeSessionId,
+  onSelectSession,
+  onChangeSessionTemplate,
+  onUpdateSessionMeta,
+  onUpdateSessionScoring,
+  onOpenNewSessionModal,
+  templates,
+  fallbackAnswerKeys,
+  activeTemplate,
+  onUpdateSessionAnswerKeys,
+  onOpenScannerTab
+}) => {
+  const isVi = language === 'vi';
+  const selectedSession = sessions.find(s => s.id === activeSessionId) || sessions[0];
+  const baseSessionTemplate =
+    templates.find(t => t.id === selectedSession?.templateId) || activeTemplate;
+  const sessionAnswerKeys =
+    selectedSession?.answerKeysByTemplate?.[baseSessionTemplate.id] ||
+    selectedSession?.answerKeys ||
+    fallbackAnswerKeys;
+  const currentScoring = extractTemplateScoringConfig(
+    baseSessionTemplate,
+    selectedSession?.scoringByTemplate?.[baseSessionTemplate.id],
+    Object.values(sessionAnswerKeys)[0]
+  );
+  const sessionTemplate = mergeTemplateWithScoring(baseSessionTemplate, currentScoring);
+  const isConfigured =
+    selectedSession?.answerKeyConfiguredByTemplate?.[sessionTemplate.id] !== undefined
+      ? selectedSession.answerKeyConfiguredByTemplate[sessionTemplate.id] !== false
+      : selectedSession?.answerKeyConfigured !== false;
+
+  const examCodes = Object.keys(sessionAnswerKeys).sort((a, b) => a.localeCompare(b, 'vi'));
+  const [selectedCode, setSelectedCode] = useState(
+    selectedSession?.defaultCode && examCodes.includes(selectedSession.defaultCode)
+      ? selectedSession.defaultCode
+      : examCodes[0] || '101'
+  );
+  const [yearFilter, setYearFilter] = useState<string>('ALL');
+  const [hideArchived, setHideArchived] = useState<boolean>(true);
+  const [isEditingSession, setIsEditingSession] = useState<boolean>(false);
+  const [editSessName, setEditSessName] = useState<string>('');
+  const [editSessYear, setEditSessYear] = useState<string>('');
+  const [editSessSemester, setEditSessSemester] = useState<string>('HK1');
+  const [editSessSubject, setEditSessSubject] = useState<string>('');
+  const [editSessTemplateId, setEditSessTemplateId] = useState<string>('');
+  const [newCodeInput, setNewCodeInput] = useState('');
+  const [isRenamingCode, setIsRenamingCode] = useState(false);
+  const [renameCodeDraft, setRenameCodeDraft] = useState('');
+  const [copySourceSessionId, setCopySourceSessionId] = useState('');
+  const [isAiModalOpen, setIsAiModalOpen] = useState(false);
+  const [aiRawText, setAiRawText] = useState('');
+  const [isAiParsing, setIsAiParsing] = useState(false);
+
+  useEffect(() => {
+    const keysForTemplate =
+      selectedSession?.answerKeysByTemplate?.[sessionTemplate.id] ||
+      selectedSession?.answerKeys ||
+      fallbackAnswerKeys;
+    const codes = Object.keys(keysForTemplate).sort((a, b) => a.localeCompare(b, 'vi'));
+    const preferred = selectedSession?.defaultCode;
+    if (preferred && codes.includes(preferred)) {
+      setSelectedCode(preferred);
+    } else if (codes.length > 0 && !codes.includes(selectedCode)) {
+      setSelectedCode(codes[0]);
+    }
+    setIsRenamingCode(false);
+    setRenameCodeDraft('');
+    setIsEditingSession(false);
+  }, [selectedSession?.id, selectedSession?.templateId]);
+
+  useEffect(() => {
+    if (examCodes.length > 0 && !examCodes.includes(selectedCode)) {
+      setSelectedCode(examCodes[0]);
+    }
+  }, [examCodes.join(',')]);
+
+  const defaultBlankKey = createDefaultFirstOptionKey(sessionTemplate);
+  const currentKey = sessionAnswerKeys[selectedCode] || defaultBlankKey;
+
+  const cloneKeys = (): Record<string, AnswerKeyData> =>
+    JSON.parse(JSON.stringify(sessionAnswerKeys));
+
+  const commitKeys = (
+    updated: Record<string, AnswerKeyData>,
+    markConfigured: boolean = true,
+    preferredDefaultCode?: string
+  ) => {
+    if (!selectedSession) return;
+    onUpdateSessionAnswerKeys(selectedSession.id, updated, markConfigured, preferredDefaultCode);
+  };
+
+  const handleAddNewCode = () => {
+    const code = newCodeInput.trim();
+    if (!code) return;
+    if (sessionAnswerKeys[code]) {
+      setSelectedCode(code);
+      setNewCodeInput('');
+      appToast(isVi ? `Mã đề ${code} đã tồn tại — đã chuyển sang mã này.` : `Code ${code} exists.`, 'info');
+      return;
+    }
+
+    const updated = {
+      ...cloneKeys(),
+      [code]: createDefaultFirstOptionKey(sessionTemplate, currentScoring)
+    };
+    commitKeys(updated, isConfigured);
+    setSelectedCode(code);
+    setNewCodeInput('');
+    appToast(
+      isVi ? `Đã thêm Mã đề ${code} cho đợt "${selectedSession?.name}".` : `Added code ${code}.`,
+      'success'
+    );
+  };
+
+  const handleConfirmRenameCode = () => {
+    if (!selectedSession) return;
+    const nextCode = renameCodeDraft.trim();
+    if (!nextCode) {
+      appAlert(isVi ? 'Vui lòng nhập tên / số mã đề mới.' : 'Please enter new exam code.', 'warning');
+      return;
+    }
+    if (nextCode === selectedCode) {
+      setIsRenamingCode(false);
+      return;
+    }
+    if (sessionAnswerKeys[nextCode]) {
+      appAlert(
+        isVi
+          ? `Mã đề "${nextCode}" đã tồn tại trong đợt này. Vui lòng chọn tên mã khác.`
+          : `Exam code "${nextCode}" already exists.`,
+        'warning'
+      );
+      return;
+    }
+
+    const updated = cloneKeys();
+    const movedKey = updated[selectedCode] || createDefaultFirstOptionKey(sessionTemplate);
+    delete updated[selectedCode];
+    updated[nextCode] = movedKey;
+
+    const nextDefault =
+      selectedSession.defaultCode === selectedCode ? nextCode : selectedSession.defaultCode;
+    commitKeys(updated, isConfigured, nextDefault);
+    setSelectedCode(nextCode);
+    setIsRenamingCode(false);
+    setRenameCodeDraft('');
+    appToast(
+      isVi ? `Đã đổi mã đề thành "${nextCode}".` : `Renamed exam code to "${nextCode}".`,
+      'success'
+    );
+  };
+
+  const handleDeleteExamCode = async (codeToDelete: string) => {
+    if (!selectedSession) return;
+    if (examCodes.length <= 1) {
+      appAlert(
+        isVi
+          ? 'Mỗi đợt chấm cần giữ lại ít nhất 1 mã đề. Bạn có thể sửa tên mã đề này thay vì xóa.'
+          : 'At least 1 exam code must remain.',
+        'warning'
+      );
+      return;
+    }
+
+    const ok = await appConfirm({
+      title: isVi ? `Xóa Mã đề ${codeToDelete}?` : `Delete code ${codeToDelete}?`,
+      message: isVi
+        ? `Xóa toàn bộ đáp án của Mã đề ${codeToDelete} khỏi đợt "${selectedSession.name}" (${sessionTemplate.name})?`
+        : `Delete code ${codeToDelete} from this session?`,
+      confirmLabel: isVi ? 'Xóa mã đề' : 'Delete',
+      tone: 'danger'
+    });
+    if (!ok) return;
+
+    const updated = cloneKeys();
+    delete updated[codeToDelete];
+    const remaining = Object.keys(updated).sort((a, b) => a.localeCompare(b, 'vi'));
+    const nextCode = remaining[0] || '101';
+    const nextDefault =
+      selectedSession.defaultCode === codeToDelete ? nextCode : selectedSession.defaultCode;
+    commitKeys(updated, isConfigured, nextDefault);
+    if (selectedCode === codeToDelete) {
+      setSelectedCode(nextCode);
+    }
+    setIsRenamingCode(false);
+    appToast(isVi ? `Đã xóa Mã đề ${codeToDelete}.` : `Deleted code ${codeToDelete}.`, 'info');
+  };
+
+  const handleToggleP1 = (q: number, opt: string) => {
+    const updated = cloneKeys();
+    if (!updated[selectedCode]) {
+      updated[selectedCode] = createDefaultFirstOptionKey(sessionTemplate);
+    }
+    updated[selectedCode].p1 = {
+      ...updated[selectedCode].p1,
+      [q]: opt
+    };
+    commitKeys(updated, true);
+  };
+
+  const handleToggleP2 = (q: number, sub: string, val: string) => {
+    const updated = cloneKeys();
+    if (!updated[selectedCode]) {
+      updated[selectedCode] = createDefaultFirstOptionKey(sessionTemplate);
+    }
+    if (!updated[selectedCode].p2[q]) {
+      updated[selectedCode].p2[q] = { a: 'Đ', b: 'Đ', c: 'Đ', d: 'Đ' };
+    }
+    updated[selectedCode].p2[q] = {
+      ...updated[selectedCode].p2[q],
+      [sub]: val
+    };
+    commitKeys(updated, true);
+  };
+
+  const handleToggleP3 = (item: number, opt: string) => {
+    const updated = cloneKeys();
+    if (!updated[selectedCode]) {
+      updated[selectedCode] = createDefaultFirstOptionKey(sessionTemplate);
+    }
+    if (!updated[selectedCode].p3) {
+      updated[selectedCode].p3 = {};
+    }
+    updated[selectedCode].p3[item] = opt;
+    commitKeys(updated, true);
+  };
+
+  const handleUpdateP4 = (q: number, text: string) => {
+    const updated = cloneKeys();
+    if (!updated[selectedCode]) {
+      updated[selectedCode] = createDefaultFirstOptionKey(sessionTemplate);
+    }
+    if (!updated[selectedCode].p4) {
+      updated[selectedCode].p4 = {};
+    }
+    updated[selectedCode].p4[q] = text;
+    commitKeys(updated, true);
+  };
+
+  const handleRunAiKeyParser = async () => {
+    if (!aiRawText.trim()) return;
+    setIsAiParsing(true);
+    const p4ModeArg =
+      sessionTemplate.p4Mode === 'bubbles' ||
+      Boolean(sessionTemplate.learnedConfig?.p4BubbleCoords?.length)
+        ? 'bubbles'
+        : 'text';
+    const parsed = await parseAnswerKeyFromRawText(
+      aiRawText,
+      sessionTemplate.p1Count,
+      sessionTemplate.p2Count,
+      sessionTemplate.p3Count || 0,
+      sessionTemplate.p4Count || 0,
+      p4ModeArg
+    );
+    if (parsed) {
+      const updated = cloneKeys();
+      if (!updated[selectedCode]) {
+        updated[selectedCode] = createDefaultFirstOptionKey(sessionTemplate);
+      }
+      if (parsed.p1 && Object.keys(parsed.p1).length > 0) {
+        updated[selectedCode].p1 = { ...updated[selectedCode].p1, ...parsed.p1 };
+      }
+      if (parsed.p2 && Object.keys(parsed.p2).length > 0) {
+        updated[selectedCode].p2 = { ...updated[selectedCode].p2, ...parsed.p2 };
+      }
+      if (parsed.p3 && Object.keys(parsed.p3).length > 0) {
+        updated[selectedCode].p3 = { ...(updated[selectedCode].p3 || {}), ...parsed.p3 };
+      }
+      if (parsed.p4 && Object.keys(parsed.p4).length > 0) {
+        updated[selectedCode].p4 = { ...(updated[selectedCode].p4 || {}), ...parsed.p4 };
+      }
+      commitKeys(updated, true);
+      setIsAiModalOpen(false);
+      setAiRawText('');
+      appToast(
+        isVi
+          ? `Đã nạp thành công đáp án cho Mã đề ${selectedCode} (Đợt "${selectedSession?.name}") từ Gemini AI!`
+          : 'Parsed keys successfully with Gemini AI!',
+        'success'
+      );
+    }
+    setIsAiParsing(false);
+  };
+
+  const handleResetSessionToDefaults = async () => {
+    if (!selectedSession) return;
+    const confirmed = await appConfirm({
+      title: isVi ? 'Đặt lại đáp án về A / Đ?' : 'Reset answer keys?',
+      message: isVi
+        ? `Đặt lại đáp án của đợt "${selectedSession.name}" (Mẫu: ${sessionTemplate.name}) về mặc định 3 mã đề (101, 102, 103 — tất cả ở A và Đ)?`
+        : 'Reset all answer keys for this session to default (3 codes at A / Đ)?',
+      confirmLabel: isVi ? 'Đặt lại 3 mã A/Đ' : 'Reset',
+      tone: 'warning'
+    });
+    if (!confirmed) return;
+    const resetMap = createInitialSessionAnswerKeys(sessionTemplate, '101', currentScoring);
+    commitKeys(resetMap, false, '101');
+    setSelectedCode('101');
+    appToast(
+      isVi ? `Đã đặt lại đáp án đợt "${selectedSession.name}" về 3 mã đề A / Đ.` : 'Keys reset to A/Đ.',
+      'info'
+    );
+  };
+
+  const handleCopyFromSession = async (sourceId: string) => {
+    if (!sourceId || !selectedSession) return;
+    const src = sessions.find(s => s.id === sourceId);
+    if (!src) return;
+
+    if (src.templateId !== sessionTemplate.id) {
+      const srcTmpl = templates.find(t => t.id === src.templateId);
+      const structureDiffers =
+        !srcTmpl ||
+        srcTmpl.p1Count !== sessionTemplate.p1Count ||
+        srcTmpl.p2Count !== sessionTemplate.p2Count ||
+        (srcTmpl.p3Count || 0) !== (sessionTemplate.p3Count || 0) ||
+        (srcTmpl.p4Count || 0) !== (sessionTemplate.p4Count || 0);
+      if (structureDiffers) {
+        const proceed = await appConfirm({
+          title: isVi ? 'Khác cấu trúc mẫu phiếu!' : 'Template Structure Differs!',
+          message: isVi
+            ? `Đợt "${src.name}" dùng mẫu "${srcTmpl?.name || src.templateId}" có số câu khác với mẫu "${sessionTemplate.name}" đang chọn. Bạn vẫn muốn chép phần đáp án tương ứng sang không?`
+            : `Source session uses a different template structure. Proceed copying matching items?`,
+          confirmLabel: isVi ? 'Vẫn chép' : 'Copy Anyway',
+          cancelLabel: isVi ? 'Hủy' : 'Cancel',
+          tone: 'warning'
+        });
+        if (!proceed) {
+          setCopySourceSessionId('');
+          return;
+        }
+      }
+    }
+
+    const srcKeys =
+      src.answerKeysByTemplate?.[sessionTemplate.id] ||
+      src.answerKeysByTemplate?.[src.templateId] ||
+      src.answerKeys ||
+      fallbackAnswerKeys;
+    const codes = Object.keys(srcKeys).sort((a, b) => a.localeCompare(b, 'vi'));
+    commitKeys(JSON.parse(JSON.stringify(srcKeys)), true, codes[0] || '101');
+    setCopySourceSessionId('');
+    if (codes.length > 0) setSelectedCode(codes[0]);
+    appToast(
+      isVi
+        ? `Đã chép bộ đáp án từ đợt "${src.name}" sang đợt "${selectedSession.name}"!`
+        : `Copied answer keys from "${src.name}".`,
+      'success'
+    );
+  };
+
+  const p1Count = sessionTemplate.p1Count || 12;
+  const p2Count = sessionTemplate.p2Count || 0;
+  const p3Count = sessionTemplate.p3Count || 0;
+  const p4Count = sessionTemplate.p4Count || 0;
+  const otherSessions = sessions.filter(s => s.id !== selectedSession?.id);
+  const availableYears = Array.from(
+    new Set(sessions.map(s => (s.academicYear || '2026 - 2027').trim()).filter(Boolean))
+  ).sort((a, b) => b.localeCompare(a, 'vi'));
+  const filteredSessions = sessions.filter(s => {
+    if (s.id === selectedSession?.id) return true;
+    if (hideArchived && s.isArchived) return false;
+    const yr = (s.academicYear || '2026 - 2027').trim();
+    if (yearFilter !== 'ALL' && yr !== yearFilter) return false;
+    return true;
+  });
+
+  const isP4BubblesGlobal =
+    sessionTemplate.p4Mode === 'bubbles' ||
+    Boolean(sessionTemplate.learnedConfig?.p4BubbleCoords?.length);
+  const countEditedQuestionsForKey = (keyObj?: AnswerKeyData): number => {
+    if (!keyObj) return 0;
+    let count = 0;
+    for (let q = 1; q <= p1Count; q++) {
+      if ((keyObj.p1?.[q] || 'A') !== 'A') count++;
+    }
+    for (let q = 1; q <= p2Count; q++) {
+      const subObj = keyObj.p2?.[q];
+      if (subObj && ['a', 'b', 'c', 'd'].some(sub => (subObj[sub] || 'Đ') !== 'Đ')) {
+        count++;
+      }
+    }
+    for (let item = 1; item <= p3Count; item++) {
+      if ((keyObj.p3?.[item] || 'A') !== 'A') count++;
+    }
+    for (let q = 1; q <= p4Count; q++) {
+      const val = (keyObj.p4?.[q] || '').trim();
+      if (isP4BubblesGlobal ? val !== '' && val.toUpperCase() !== 'A' : val !== '') {
+        count++;
+      }
+    }
+    return count;
+  };
+  const editedQuestionCount = countEditedQuestionsForKey(currentKey);
+  const totalQuestionUnits = p1Count + p2Count + p3Count + p4Count;
+
+  const sessionClasses = selectedSession
+    ? mergeClassLists(
+        selectedSession.classes,
+        parseClassListInput(selectedSession.className || '')
+      )
+    : [];
+
+  if (!selectedSession) {
+    return (
+      <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-8 sm:p-12 text-center space-y-4">
+        <div className="w-14 h-14 mx-auto rounded-2xl bg-amber-50 border border-amber-200 text-amber-600 flex items-center justify-center">
+          <Calendar className="w-7 h-7" />
+        </div>
+        <div className="space-y-1.5">
+          <h3 className="text-base font-bold text-slate-800">
+            {isVi ? 'Chưa có đợt chấm nào' : 'No Grading Sessions Yet'}
+          </h3>
+          <p className="text-xs text-slate-500 max-w-md mx-auto">
+            {isVi
+              ? 'Tất cả đợt chấm đã được xóa trống. Hãy tạo một đợt chấm mới trước khi chọn mẫu phiếu và thiết lập đáp án.'
+              : 'All grading sessions have been cleared. Create a new session first to configure answer keys.'}
+          </p>
+        </div>
+        {onOpenNewSessionModal && (
+          <button
+            type="button"
+            onClick={onOpenNewSessionModal}
+            className="inline-flex items-center gap-1.5 px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl shadow-sm transition"
+          >
+            <Plus className="w-4 h-4" />
+            <span>{isVi ? 'Tạo Đợt Chấm Mới' : 'Create New Session'}</span>
+          </button>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 sm:p-6 space-y-5">
+      {/* HEADER & ACTION TOOLS */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-slate-200">
+        <div>
+          <h2 className="text-base font-bold text-slate-800">
+            {isVi ? 'Ma Trận Đáp Án Theo Đợt Chấm & Mẫu Phiếu' : 'Per-Session & Template Answer Key Matrix'}
+          </h2>
+          <p className="text-xs text-slate-500 mt-0.5">
+            {isVi
+              ? 'Mỗi đợt chấm đi kèm mẫu phiếu đã chọn và bộ đáp án riêng theo từng Mã đề (mặc định 3 mã: 101, 102, 103 — cho phép thêm, sửa, xóa mã đề).'
+              : 'Each session binds its own template and answer keys per exam code (3 default codes, editable and deletable).'}
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2 flex-wrap">
+          <button
+            onClick={() => setIsAiModalOpen(true)}
+            className="px-3 py-1.5 bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-700 hover:to-indigo-700 text-white rounded-lg text-xs font-bold transition flex items-center gap-1 shadow-sm"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+            <span>{isVi ? 'Nhận Diện AI' : 'AI Key Parse'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleResetSessionToDefaults}
+            className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded-lg text-xs font-semibold transition flex items-center gap-1"
+            title="Đặt lại toàn bộ đáp án của đợt & mẫu này về 3 mã mặc định A / Đ"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>{isVi ? 'Đặt về 3 mã A/Đ' : 'Reset 3 Codes A/Đ'}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Configuration Status & Ready to Grade Banner */}
+      <div className={`p-3.5 sm:p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+        isConfigured
+          ? 'bg-emerald-50/90 border-emerald-300 text-emerald-950'
+          : 'bg-amber-50/90 border-amber-300 text-amber-950'
+      }`}>
+        <div className="flex items-start sm:items-center gap-2.5">
+          <div className={`w-8 h-8 rounded-xl flex items-center justify-center flex-shrink-0 font-bold text-sm ${
+            isConfigured ? 'bg-emerald-200 text-emerald-800' : 'bg-amber-200 text-amber-800'
+          }`}>
+            {isConfigured ? '✓' : '⚠️'}
+          </div>
+          <div>
+            <div className="font-bold text-xs sm:text-sm flex items-center gap-1.5">
+              <span>{isConfigured ? 'Đáp án đã cài đặt hoàn tất' : 'Chưa xác nhận cài đặt đáp án chuẩn'}</span>
+              <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                isConfigured ? 'bg-emerald-200 text-emerald-900' : 'bg-amber-200 text-amber-900'
+              }`}>
+                {isConfigured ? 'Đã mở khóa nhập lớp' : 'Đang khóa nhập lớp'}
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-600 mt-0.5">
+              {isConfigured
+                ? 'Mọi thay đổi đáp án hoặc thang điểm đều được tự động lưu ngay lập tức cho đợt này.'
+                : 'Quy tắc chấm bắt buộc: Phải cài đặt đáp án đầy đủ trước khi hệ thống cho phép nhập lớp để chấm bài.'}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 self-end sm:self-center">
+          <button
+            type="button"
+            onClick={() => {
+              commitKeys(sessionAnswerKeys, true);
+              appToast(
+                isVi
+                  ? 'Đã xác nhận cài đặt xong đáp án! Đã mở khóa tính năng nhập lớp để chấm bài.'
+                  : 'Answer keys confirmed! Class input unlocked.',
+                'success'
+              );
+              onOpenScannerTab?.();
+            }}
+            className={`px-4 py-2 text-xs font-bold rounded-xl shadow-xs transition flex items-center gap-1.5 whitespace-nowrap ${
+              isConfigured
+                ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                : 'bg-indigo-600 hover:bg-indigo-700 text-white animate-pulse'
+            }`}
+          >
+            <span>{isConfigured ? 'Chuyển Sang Nhập Lớp & Chấm Bài ➔' : '✓ Hoàn Tất Cài Đặt — Chuyển Sang Nhập Lớp ➔'}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* SESSION + TEMPLATE + EXAM CODE MANAGEMENT BAR */}
+      <div className="rounded-2xl border border-slate-200 bg-slate-50/80 p-3.5 sm:p-4 space-y-3">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-end">
+          {/* Session selector */}
+          <div className="lg:col-span-5">
+            <div className="flex flex-wrap items-center justify-between gap-1.5 mb-1">
+              <label className="text-[11px] font-bold text-slate-700 flex items-center gap-1.5">
+                <Calendar className="w-3.5 h-3.5 text-indigo-600" />
+                <span>{isVi ? '1. Đợt chấm đang thiết lập:' : '1. Grading Session:'}</span>
+              </label>
+              <div className="flex items-center gap-1.5">
+                {availableYears.length > 1 && (
+                  <select
+                    value={yearFilter}
+                    onChange={e => setYearFilter(e.target.value)}
+                    className="text-[10px] font-bold px-1.5 py-0.5 rounded-md border border-slate-300 bg-white text-slate-700"
+                    title="Lọc theo năm học"
+                  >
+                    <option value="ALL">Mọi năm học</option>
+                    {availableYears.map(yr => (
+                      <option key={yr} value={yr}>
+                        NH {yr}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                {sessions.some(s => s.isArchived) && (
+                  <label className="inline-flex items-center gap-1 text-[10px] font-semibold text-slate-600 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={hideArchived}
+                      onChange={e => setHideArchived(e.target.checked)}
+                      className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                    />
+                    <span>Ẩn lưu trữ</span>
+                  </label>
+                )}
+              </div>
+            </div>
+            <select
+              value={selectedSession.id}
+              onChange={e => onSelectSession(e.target.value)}
+              className="w-full text-xs font-bold px-3 py-2 rounded-xl border border-indigo-300 bg-white text-indigo-950 focus:outline-none focus:ring-2 focus:ring-indigo-500 shadow-xs truncate"
+            >
+              {filteredSessions.map(s => {
+                const tmplConfigured =
+                  s.answerKeyConfiguredByTemplate?.[s.templateId] !== undefined
+                    ? s.answerKeyConfiguredByTemplate[s.templateId] !== false
+                    : s.answerKeyConfigured !== false;
+                return (
+                  <option key={s.id} value={s.id}>
+                    {s.name} [{s.academicYear || '2026 - 2027'}] — {!tmplConfigured ? 'Chưa cài Đ/A' : 'Đã cài Đ/A'}{s.isArchived ? ' (Lưu trữ)' : ''}
+                  </option>
+                );
+              })}
+            </select>
+          </div>
+
+          {/* Template locked to this session (changeable only via "Sửa đợt chấm") */}
+          <div className="lg:col-span-4">
+            <div className="flex items-center justify-between gap-1.5 mb-1">
+              <label className="text-[11px] font-bold text-slate-700 flex items-center gap-1.5">
+                <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+                <span>{isVi ? '2. Mẫu phiếu của đợt này:' : '2. Session Template:'}</span>
+              </label>
+              {(onUpdateSessionMeta || onChangeSessionTemplate) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!isEditingSession) {
+                      setEditSessName(selectedSession.name);
+                      setEditSessYear(selectedSession.academicYear || '2026 - 2027');
+                      setEditSessSemester(selectedSession.semester || 'HK1');
+                      setEditSessSubject(selectedSession.subject || '');
+                      setEditSessTemplateId(selectedSession.templateId);
+                    }
+                    setIsEditingSession(prev => !prev);
+                  }}
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold border transition ${
+                    isEditingSession
+                      ? 'bg-indigo-600 text-white border-indigo-600'
+                      : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border-indigo-200'
+                  }`}
+                  title="Sửa thông tin đợt chấm hoặc đổi mẫu phiếu của đợt này"
+                >
+                  <Pencil className="w-2.5 h-2.5" />
+                  <span>{isVi ? 'Sửa đợt chấm' : 'Edit Session'}</span>
+                </button>
+              )}
+            </div>
+            <div
+              className="w-full text-xs font-bold px-3 py-2 rounded-xl border border-slate-200 bg-slate-100/90 text-slate-700 shadow-2xs flex items-center gap-1.5 select-none"
+              title="Mẫu phiếu được cố định theo đợt chấm. Bấm 'Sửa đợt chấm' nếu cần thay đổi."
+            >
+              <Lock className="w-3.5 h-3.5 text-slate-400 flex-shrink-0" />
+              <span className="truncate">
+                {sessionTemplate.name} ({sessionTemplate.p1Count} TN{sessionTemplate.p2Count ? ` + ${sessionTemplate.p2Count} ĐS` : ''}{sessionTemplate.p3Count ? ` + ${sessionTemplate.p3Count} GN` : ''}{sessionTemplate.p4Count ? ` + ${sessionTemplate.p4Count} ĐK` : ''})
+              </span>
+            </div>
+          </div>
+
+          {/* Copy from another session */}
+          {otherSessions.length > 0 && (
+            <div className="lg:col-span-3">
+              <label className="text-[11px] font-bold text-slate-600 flex items-center gap-1 mb-1">
+                <Copy className="w-3.5 h-3.5 text-slate-500" />
+                <span>Chép từ đợt khác:</span>
+              </label>
+              <select
+                value={copySourceSessionId}
+                onChange={e => {
+                  const val = e.target.value;
+                  setCopySourceSessionId(val);
+                  if (val) handleCopyFromSession(val);
+                }}
+                className="w-full text-xs font-semibold px-2.5 py-2 rounded-xl border border-slate-300 bg-white text-slate-700"
+              >
+                <option value="">-- Chọn đợt để chép --</option>
+                {otherSessions.map(s => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+        </div>
+
+        {/* Inline Edit Session Panel ("Sửa đợt chấm") */}
+        {isEditingSession && (
+          <div className="p-3 rounded-xl bg-indigo-50/80 border border-indigo-200 space-y-2.5 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-extrabold text-indigo-950 flex items-center gap-1.5">
+                <Pencil className="w-3.5 h-3.5 text-indigo-600" />
+                <span>{isVi ? 'Sửa đợt chấm & mẫu phiếu' : 'Edit Session & Template'}</span>
+              </span>
+              <span className="text-[10px] text-indigo-700 font-semibold">
+                Chỉ thay đổi mẫu phiếu khi sửa đợt chấm
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+              <div className="sm:col-span-3">
+                <label className="text-[11px] font-bold text-indigo-950 block mb-1">Tên đợt chấm</label>
+                <input
+                  type="text"
+                  value={editSessName}
+                  onChange={e => setEditSessName(e.target.value)}
+                  className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-indigo-300 bg-white text-slate-900 font-bold text-xs"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="text-[11px] font-bold text-indigo-950 block mb-1">Năm học</label>
+                <input
+                  type="text"
+                  value={editSessYear}
+                  onChange={e => setEditSessYear(e.target.value)}
+                  className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-indigo-300 bg-white text-slate-900 font-bold text-xs"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="text-[11px] font-bold text-indigo-950 block mb-1">Học kỳ</label>
+                <select
+                  value={editSessSemester}
+                  onChange={e => setEditSessSemester(e.target.value)}
+                  className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-indigo-300 bg-white text-slate-900 font-bold text-xs"
+                >
+                  <option value="HK1">HK1</option>
+                  <option value="HK2">HK2</option>
+                  <option value="Hè">Hè</option>
+                </select>
+              </div>
+              <div className="sm:col-span-2">
+                <label className="text-[11px] font-bold text-indigo-950 block mb-1">Môn học</label>
+                <input
+                  type="text"
+                  value={editSessSubject}
+                  onChange={e => setEditSessSubject(e.target.value)}
+                  className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-indigo-300 bg-white text-slate-900 font-bold text-xs"
+                />
+              </div>
+              <div className="sm:col-span-3">
+                <label className="text-[11px] font-bold text-emerald-900 block mb-1">Mẫu phiếu OMR của đợt</label>
+                <select
+                  value={editSessTemplateId || selectedSession.templateId}
+                  onChange={e => setEditSessTemplateId(e.target.value)}
+                  className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-emerald-400 bg-white text-emerald-950 font-bold text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                >
+                  {templates.map(t => (
+                    <option key={t.id} value={t.id}>
+                      {t.name} ({t.p1Count} TN{t.p2Count ? ` + ${t.p2Count} ĐS` : ''}{t.p3Count ? ` + ${t.p3Count} GN` : ''}{t.p4Count ? ` + ${t.p4Count} ĐK` : ''})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-1.5">
+              <button
+                type="button"
+                onClick={() => setIsEditingSession(false)}
+                className="px-3 py-1.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 rounded-lg font-semibold text-xs"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const nextTmplId = editSessTemplateId || selectedSession.templateId;
+                  const changedTmpl = nextTmplId !== selectedSession.templateId;
+                  if (onUpdateSessionMeta) {
+                    onUpdateSessionMeta(selectedSession.id, {
+                      name: editSessName,
+                      academicYear: editSessYear,
+                      semester: editSessSemester,
+                      subject: editSessSubject,
+                      ...(changedTmpl ? { templateId: nextTmplId } : {})
+                    });
+                    if (!changedTmpl) {
+                      appToast(isVi ? 'Đã cập nhật thông tin đợt chấm.' : 'Updated session.', 'success');
+                    }
+                  } else if (changedTmpl && onChangeSessionTemplate) {
+                    onChangeSessionTemplate(selectedSession.id, nextTmplId);
+                  }
+                  setIsEditingSession(false);
+                }}
+                className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-bold text-xs inline-flex items-center gap-1"
+              >
+                <Check className="w-3.5 h-3.5" />
+                <span>Lưu thay đổi</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Session's classes summary */}
+        <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600 pt-1 border-t border-slate-200/70">
+          <span className="font-semibold text-slate-700">Lớp thuộc đợt này:</span>
+          {sessionClasses.length === 0 ? (
+            <span className="italic text-slate-400">Chưa nhập lớp (sẽ nhập khi bắt đầu chấm bài)</span>
+          ) : (
+            sessionClasses.map(cls => (
+              <span
+                key={cls}
+                className="px-2 py-0.5 rounded-lg bg-white border border-slate-200 text-slate-700 font-bold"
+              >
+                {cls}
+              </span>
+            ))
+          )}
+        </div>
+
+        {/* Session-level template scoring config (applies uniformly to ALL exam codes) */}
+        {onUpdateSessionScoring && (
+          <SessionScoringBar
+            language={language}
+            sessionName={selectedSession.name}
+            template={sessionTemplate}
+            scoring={currentScoring}
+            examCodesCount={examCodes.length}
+            onChangeScoring={nextScoring =>
+              onUpdateSessionScoring(selectedSession.id, sessionTemplate.id, nextScoring)
+            }
+          />
+        )}
+
+        {/* Exam Codes Pills + Add / Rename / Delete Controls */}
+        <div className="pt-2 border-t border-slate-200/80 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-bold text-slate-700 mr-1">
+                3. Mã đề của đợt ({examCodes.length} mã):
+              </span>
+              {examCodes.map(code => {
+                const isActive = code === selectedCode;
+                const codeEdited = countEditedQuestionsForKey(sessionAnswerKeys[code]);
+                return (
+                  <button
+                    key={code}
+                    type="button"
+                    onClick={() => {
+                      setSelectedCode(code);
+                      setIsRenamingCode(false);
+                    }}
+                    title={
+                      codeEdited > 0
+                        ? `Mã ${code}: đã tự động lưu (${codeEdited}/${totalQuestionUnits} câu khác A/Đ)`
+                        : `Mã ${code}: đang ở mặc định A / Đ`
+                    }
+                    className={`px-2.5 py-1.5 rounded-lg text-xs font-extrabold border transition inline-flex items-center gap-1.5 ${
+                      isActive
+                        ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                        : 'bg-white hover:bg-indigo-50 text-slate-700 border-slate-300'
+                    }`}
+                  >
+                    <span>Mã {code}</span>
+                    {codeEdited > 0 && (
+                      <span
+                        className={`text-[10px] px-1.5 py-0.5 rounded font-bold tabular-nums ${
+                          isActive
+                            ? 'bg-white/20 text-white'
+                            : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                        }`}
+                      >
+                        ✓ {codeEdited}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Edit / Delete Selected Code + Add New Code */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {isRenamingCode ? (
+                <div className="flex items-center gap-1 bg-white p-1 rounded-lg border border-indigo-300 shadow-xs">
+                  <input
+                    type="text"
+                    value={renameCodeDraft}
+                    onChange={e => setRenameCodeDraft(e.target.value)}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleConfirmRenameCode();
+                      } else if (e.key === 'Escape') {
+                        setIsRenamingCode(false);
+                      }
+                    }}
+                    placeholder="Mã mới..."
+                    maxLength={6}
+                    autoFocus
+                    className="w-20 text-xs font-bold px-2 py-1 rounded border border-slate-300 text-center focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleConfirmRenameCode}
+                    className="px-2 py-1 bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold rounded"
+                  >
+                    Lưu
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsRenamingCode(false)}
+                    className="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-semibold rounded"
+                  >
+                    Hủy
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRenameCodeDraft(selectedCode);
+                      setIsRenamingCode(true);
+                    }}
+                    className="px-2.5 py-1.5 bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200 rounded-lg text-xs font-bold flex items-center gap-1 transition"
+                    title={`Đổi số/tên mã đề ${selectedCode}`}
+                  >
+                    <Pencil className="w-3 h-3" />
+                    <span>Sửa mã {selectedCode}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteExamCode(selectedCode)}
+                    disabled={examCodes.length <= 1}
+                    className="px-2.5 py-1.5 bg-white hover:bg-rose-50 disabled:opacity-40 text-rose-700 border border-rose-200 rounded-lg text-xs font-bold flex items-center gap-1 transition"
+                    title={
+                      examCodes.length <= 1
+                        ? 'Cần giữ lại ít nhất 1 mã đề'
+                        : `Xóa mã đề ${selectedCode}`
+                    }
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    <span>Xóa mã {selectedCode}</span>
+                  </button>
+                </>
+              )}
+
+              <div className="flex items-center gap-1 pl-1 border-l border-slate-300">
+                <input
+                  type="text"
+                  value={newCodeInput}
+                  onChange={e => setNewCodeInput(e.target.value)}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleAddNewCode();
+                    }
+                  }}
+                  placeholder="Thêm mã..."
+                  className="w-20 bg-white border border-slate-300 text-slate-800 text-xs font-bold px-2 py-1.5 rounded-lg text-center focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                  maxLength={6}
+                />
+                <button
+                  type="button"
+                  onClick={handleAddNewCode}
+                  className="px-2.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold transition flex items-center gap-1"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Thêm</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {!isConfigured ? (
+          <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+            <div className="flex items-start gap-2 text-amber-950">
+              <AlertCircle className="w-4 h-4 text-amber-600 flex-shrink-0 mt-0.5" />
+              <div>
+                <div className="font-bold">
+                  Đợt &ldquo;{selectedSession.name}&rdquo; (Mẫu: {sessionTemplate.name}) CHƯA cài đặt đáp án chuẩn!
+                </div>
+                <div className="text-[11px] text-amber-800 mt-0.5">
+                  Mã <strong>{selectedCode}</strong> hiện có <strong>{editedQuestionCount}/{totalQuestionUnits}</strong> câu đã đổi khỏi mặc định A / Đ. Hãy chọn đáp án đúng bên dưới (hệ thống tự lưu riêng theo đợt &amp; mẫu phiếu này).
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => commitKeys(cloneKeys(), true)}
+              className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg text-xs whitespace-nowrap shadow-xs flex items-center gap-1 self-start sm:self-center"
+            >
+              <Check className="w-3.5 h-3.5" />
+              <span>Xác nhận đã cài xong</span>
+            </button>
+          </div>
+        ) : (
+          <div className="px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-900 font-semibold">
+            <div className="flex items-center gap-2">
+              <Check className="w-4 h-4 text-emerald-600 flex-shrink-0" />
+              <span>
+                Đã lưu đáp án riêng cho Đợt &ldquo;{selectedSession.name}&rdquo; • Mẫu &ldquo;{sessionTemplate.name}&rdquo; • Mã đang xem: <strong>{selectedCode}</strong>.
+              </span>
+            </div>
+            <span className="text-[11px] font-bold px-2 py-0.5 rounded-md bg-white border border-emerald-200 text-emerald-800 tabular-nums">
+              Đã chỉnh {editedQuestionCount}/{totalQuestionUnits} câu khác A/Đ
+            </span>
+          </div>
+        )}
+      </div>
+
+      {/* PART I: MULTIPLE CHOICE */}
+      <div className="space-y-3">
+        <div className="flex items-center justify-between">
+          <h3 className="text-sm font-bold text-slate-800 flex items-center gap-2">
+            <span className="w-6 h-6 rounded-lg bg-indigo-100 text-indigo-700 text-xs flex items-center justify-center font-bold">
+              I
+            </span>
+            <span>Phần I: Trắc nghiệm 4 lựa chọn ({p1Count} câu)</span>
+          </h3>
+          <span className="text-xs text-slate-500 font-medium">
+            Điểm mỗi câu: <strong>{currentScoring.p1ScoreEach}đ</strong>
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-2.5">
+          {Array.from({ length: p1Count }, (_, i) => i + 1).map(q => {
+            const chosenOpt = currentKey.p1[q] || 'A';
+            return (
+              <div
+                key={q}
+                className="p-2 sm:p-2.5 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between text-xs shadow-sm"
+              >
+                <span className="font-bold text-slate-800 min-w-[52px]">Câu {q}:</span>
+                <div className="flex items-center gap-1.5">
+                  {['A', 'B', 'C', 'D'].map(opt => (
+                    <button
+                      key={opt}
+                      onClick={() => handleToggleP1(q, opt)}
+                      className={`w-10 h-10 sm:w-8 sm:h-8 rounded-lg border text-sm sm:text-xs font-bold transition flex items-center justify-center ${
+                        chosenOpt === opt
+                          ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm ring-1 ring-indigo-400'
+                          : 'bg-white text-slate-800 border-slate-300 hover:bg-slate-100'
+                      }`}
+                    >
+                      {opt}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* PART II: TRUE / FALSE */}
+      {p2Count > 0 && (
+        <div className="pt-4 border-t border-slate-200 space-y-3">
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-bold text-slate-800 flex items-center gap-2">
+              <span className="w-6 h-6 rounded-lg bg-indigo-100 text-indigo-700 text-xs flex items-center justify-center font-bold">
+                II
+              </span>
+              <span>Phần II: Đúng / Sai (a, b, c, d) - {p2Count} câu</span>
+            </h3>
+            <span className="text-xs text-slate-500 font-medium">
+              Cách tính: <strong>{currentScoring.p2Mode === 'ladder' ? 'Bậc thang BGD (0.1 - 1.0đ)' : `Mỗi ý ${currentScoring.p2ScoreEach}đ`}</strong>
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            {Array.from({ length: p2Count }, (_, i) => i + 1).map(q => {
+              const qData = currentKey.p2[q] || { a: 'Đ', b: 'Đ', c: 'Đ', d: 'Đ' };
+              return (
+                <div key={q} className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2 text-xs">
+                  <div className="font-bold text-slate-800 border-b border-slate-200 pb-1 flex justify-between items-center">
+                    <span>Câu {q}</span>
+                    <span className="text-[11px] text-slate-600 font-semibold">Đúng / Sai</span>
+                  </div>
+                  {['a', 'b', 'c', 'd'].map(sub => (
+                    <div key={sub} className="flex items-center justify-between py-0.5">
+                      <span className="font-semibold text-slate-700">Ý {sub}):</span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          onClick={() => handleToggleP2(q, sub, 'Đ')}
+                          className={`min-w-[40px] min-h-[40px] sm:min-w-[36px] sm:min-h-[32px] px-2.5 rounded-lg border text-sm sm:text-xs font-bold transition ${
+                            qData[sub] === 'Đ'
+                              ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
+                              : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                          }`}
+                        >
+                          Đ
+                        </button>
+                        <button
+                          onClick={() => handleToggleP2(q, sub, 'S')}
+                          className={`min-w-[40px] min-h-[40px] sm:min-w-[36px] sm:min-h-[32px] px-2.5 rounded-lg border text-sm sm:text-xs font-bold transition ${
+                            qData[sub] === 'S'
+                              ? 'bg-rose-600 text-white border-rose-600 shadow-sm'
+                              : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                          }`}
+                        >
+                          S
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* PART III: MATCHING (GHÉP NỐI) */}
+      {p3Count > 0 && (() => {
+        const isMultiQuestionP3 = p3Count > 4 && p3Count % 4 === 0;
+        const p3QuestionGroups = isMultiQuestionP3 ? p3Count / 4 : 0;
+        const p3StartQuestion = p1Count + p2Count + 1;
+
+        return (
+          <div className="pt-4 border-t border-slate-200 space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-slate-800 flex items-center gap-2">
+                <span className="w-6 h-6 rounded-lg bg-amber-100 text-amber-800 text-xs flex items-center justify-center font-bold">
+                  III
+                </span>
+                <span>
+                  {isMultiQuestionP3
+                    ? `Phần III: Ghép nối (${p3QuestionGroups} câu • ${p3Count} cặp)`
+                    : `Phần III: Ghép nối (${p3Count} cặp)`}
+                </span>
+              </h3>
+              <span className="text-xs text-slate-500 font-medium">
+                Điểm mỗi cặp: <strong>{currentScoring.p3ScoreEach}đ</strong>
+              </span>
+            </div>
+
+            {isMultiQuestionP3 ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                {Array.from({ length: p3QuestionGroups }, (_, gIdx) => {
+                  const qNum = p3StartQuestion + gIdx;
+                  return (
+                    <div
+                      key={qNum}
+                      className="p-3 bg-amber-50/50 border border-amber-200 rounded-xl space-y-2 text-xs"
+                    >
+                      <div className="font-bold text-slate-800 border-b border-amber-200 pb-1 flex justify-between items-center">
+                        <span>Câu {qNum}</span>
+                        <span className="text-[11px] text-amber-800 font-semibold">Ghép nối</span>
+                      </div>
+                      {[1, 2, 3, 4].map(subIdx => {
+                        const item = gIdx * 4 + subIdx;
+                        const currentChoice = currentKey.p3?.[item] || 'A';
+                        return (
+                          <div key={item} className="flex items-center justify-between py-0.5">
+                            <span className="font-semibold text-slate-700 min-w-[42px]">Ý {subIdx}:</span>
+                            <div className="flex items-center gap-1.5">
+                              {['A', 'B', 'C', 'D'].map(opt => (
+                                <button
+                                  key={opt}
+                                  onClick={() => handleToggleP3(item, opt)}
+                                  className={`w-10 h-10 sm:w-8 sm:h-8 rounded-lg border text-sm sm:text-xs font-bold transition flex items-center justify-center ${
+                                    currentChoice === opt
+                                      ? 'bg-amber-600 text-white border-amber-600 shadow-sm ring-1 ring-amber-400'
+                                      : 'bg-white text-slate-800 border-slate-300 hover:bg-slate-100'
+                                  }`}
+                                >
+                                  {opt}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2.5">
+                {Array.from({ length: p3Count }, (_, i) => i + 1).map(item => {
+                  const currentChoice = currentKey.p3?.[item] || 'A';
+                  return (
+                    <div
+                      key={item}
+                      className="p-2.5 bg-amber-50/50 border border-amber-200 rounded-xl flex items-center justify-between text-xs shadow-xs"
+                    >
+                      <span className="font-bold text-slate-800 min-w-[50px]">Cặp {item}:</span>
+                      <div className="flex items-center gap-1.5">
+                        {['A', 'B', 'C', 'D'].map(opt => (
+                          <button
+                            key={opt}
+                            onClick={() => handleToggleP3(item, opt)}
+                            className={`w-10 h-10 sm:w-8 sm:h-8 rounded-lg border text-sm sm:text-xs font-bold transition flex items-center justify-center ${
+                              currentChoice === opt
+                                ? 'bg-amber-600 text-white border-amber-600 shadow-sm ring-1 ring-amber-400'
+                                : 'bg-white text-slate-800 border-slate-300 hover:bg-slate-100'
+                            }`}
+                          >
+                            {opt}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        );
+      })()}
+
+      {/* PART IV: FILL-IN / SHORT ANSWER (ĐIỀN KHUYẾT) */}
+      {p4Count > 0 && (() => {
+        const isP4Bubbles =
+          sessionTemplate.p4Mode === 'bubbles' ||
+          !!(sessionTemplate.learnedConfig?.p4BubbleCoords && sessionTemplate.learnedConfig.p4BubbleCoords.length > 0);
+
+        return (
+          <div className="pt-4 border-t border-slate-200 space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-slate-800 flex items-center gap-2">
+                <span className="w-6 h-6 rounded-lg bg-emerald-100 text-emerald-800 text-xs flex items-center justify-center font-bold">
+                  IV
+                </span>
+                <span>
+                  {isP4Bubbles
+                    ? `Phần IV: Điền khuyết — Tô đáp án A, B, C, D (${p4Count} ý)`
+                    : `Phần IV: Điền khuyết / Trả lời ngắn (${p4Count} câu)`}
+                </span>
+              </h3>
+              <span className="text-xs text-slate-500 font-medium">
+                Điểm mỗi {isP4Bubbles ? 'ý' : 'câu'}: <strong>{currentScoring.p4ScoreEach}đ</strong>
+              </span>
+            </div>
+
+            {isP4Bubbles ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2.5">
+                {Array.from({ length: p4Count }, (_, i) => i + 1).map(item => {
+                  const rawVal = (currentKey.p4?.[item] || 'A').trim().toUpperCase();
+                  const currentChoice = ['A', 'B', 'C', 'D'].includes(rawVal) ? rawVal : 'A';
+                  return (
+                    <div
+                      key={item}
+                      className="p-2 sm:p-2.5 bg-emerald-50/50 border border-emerald-200 rounded-xl flex items-center justify-between text-xs shadow-xs"
+                    >
+                      <span className="font-bold text-slate-800 min-w-[50px]">Ý {item}:</span>
+                      <div className="flex items-center gap-1.5">
+                        {['A', 'B', 'C', 'D'].map(opt => (
+                          <button
+                            key={opt}
+                            onClick={() => handleUpdateP4(item, opt)}
+                            className={`w-10 h-10 sm:w-8 sm:h-8 rounded-lg border text-sm sm:text-xs font-bold transition flex items-center justify-center ${
+                              currentChoice === opt
+                                ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm ring-1 ring-emerald-400'
+                                : 'bg-white text-slate-800 border-slate-300 hover:bg-slate-100'
+                            }`}
+                          >
+                            {opt}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {Array.from({ length: p4Count }, (_, i) => i + 1).map(q => {
+                  const currentText = currentKey.p4?.[q] || '';
+                  return (
+                    <div
+                      key={q}
+                      className="p-3 bg-emerald-50/40 border border-emerald-200 rounded-xl space-y-1.5 text-xs shadow-xs"
+                    >
+                      <div className="flex items-center justify-between font-bold text-slate-700">
+                        <span>Câu {q}</span>
+                        <span className="text-[10px] text-slate-500">Từ khóa đáp án</span>
+                      </div>
+                      <input
+                        type="text"
+                        value={currentText}
+                        onChange={e => handleUpdateP4(q, e.target.value)}
+                        placeholder="Ví dụ: RAM, CPU, 8, Hà Nội..."
+                        className="w-full bg-white border border-slate-300 text-slate-800 font-bold px-2.5 py-1.5 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 text-xs"
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        );
+      })()}
+
+      {/* AI KEY PARSER MODAL */}
+      {isAiModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-xl max-w-lg w-full overflow-hidden flex flex-col">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+              <div className="flex items-center gap-2">
+                <Sparkles className="w-5 h-5 text-indigo-600" />
+                <h3 className="text-sm sm:text-base font-bold text-slate-800">
+                  Trích Xuất Đáp Án Bằng Gemini AI
+                </h3>
+              </div>
+              <button onClick={() => setIsAiModalOpen(false)} className="text-slate-400 hover:text-slate-600">
+                ✕
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3 text-xs">
+              <p className="text-slate-600">
+                Dán bảng đáp án thô (ví dụ từ đề thi, file Word, tin nhắn Zalo) vào đây. Gemini sẽ tự động nhận diện từng câu Phần I, II, III và IV theo cấu trúc mẫu phiếu đang chọn.
+              </p>
+              <textarea
+                value={aiRawText}
+                onChange={e => setAiRawText(e.target.value)}
+                placeholder="Ví dụ:
+Phần I: 1B, 2C, 3A, 4D, 5B...
+Phần II:
+Câu 1: a-Đ, b-S, c-Đ, d-Đ
+Phần III (nếu có): 1A, 2C, 3B, 4D
+Phần IV (nếu có): 1: RAM, 2: CPU"
+                rows={7}
+                className="w-full bg-slate-50 border border-slate-300 text-slate-800 text-xs font-mono p-3 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+            </div>
+
+            <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2">
+              <button
+                onClick={() => setIsAiModalOpen(false)}
+                className="px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 text-xs font-medium rounded-xl"
+              >
+                Hủy
+              </button>
+              <button
+                onClick={handleRunAiKeyParser}
+                disabled={isAiParsing || !aiRawText.trim()}
+                className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold rounded-xl shadow-sm transition flex items-center gap-1.5"
+              >
+                <Sparkles className="w-4 h-4" />
+                <span>{isAiParsing ? 'Đang trích xuất...' : 'Trích Xuất Đáp Án'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

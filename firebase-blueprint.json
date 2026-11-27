@@ -1,0 +1,108 @@
+{
+  "entities": {
+    "userProfile": {
+      "title": "UserProfile",
+      "description": "User profile with teacher settings and 2FA info",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 256 },
+        "displayName": { "type": "string", "maxLength": 128 },
+        "twoFactorEnabled": { "type": "boolean" },
+        "role": { "type": "string", "enum": ["teacher", "admin"] },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["userId", "email"]
+    },
+    "examSession": {
+      "title": "ExamSession",
+      "description": "An exam grading session for a specific class and subject",
+      "type": "object",
+      "properties": {
+        "sessionId": { "type": "string", "maxLength": 128 },
+        "teacherId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 256 },
+        "className": { "type": "string", "maxLength": 64 },
+        "subject": { "type": "string", "maxLength": 128 },
+        "templateId": { "type": "string", "maxLength": 128 },
+        "defaultCode": { "type": "string", "maxLength": 32 },
+        "academicYear": { "type": "string", "maxLength": 32 },
+        "semester": { "type": "string", "maxLength": 16 },
+        "isArchived": { "type": "boolean" },
+        "totalGraded": { "type": "number" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["sessionId", "teacherId", "name", "className"]
+    },
+    "gradedSubmission": {
+      "title": "GradedSubmission",
+      "description": "Individual student test result with OMR details",
+      "type": "object",
+      "properties": {
+        "submissionId": { "type": "string", "maxLength": 128 },
+        "sessionId": { "type": "string", "maxLength": 128 },
+        "teacherId": { "type": "string", "maxLength": 128 },
+        "studentName": { "type": "string", "maxLength": 128 },
+        "studentId": { "type": "string", "maxLength": 64 },
+        "className": { "type": "string", "maxLength": 64 },
+        "examCode": { "type": "string", "maxLength": 32 },
+        "totalScore": { "type": "number" },
+        "scoreP1": { "type": "number" },
+        "scoreP2": { "type": "number" },
+        "scoreP3": { "type": "number" },
+        "scoreP4": { "type": "number" },
+        "aiFeedback": {
+          "type": "object",
+          "properties": {
+            "evaluation": { "type": "string", "maxLength": 1024 },
+            "strength": { "type": "string", "maxLength": 1024 },
+            "improvement": { "type": "string", "maxLength": 1024 },
+            "message": { "type": "string", "maxLength": 1024 }
+          }
+        },
+        "feedback": { "type": "string", "maxLength": 2048 },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["submissionId", "sessionId", "teacherId", "studentName", "totalScore"]
+    },
+    "appMember": {
+      "title": "AppMember",
+      "description": "Authorized member in the teacher whitelist with expiration and role",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 256 },
+        "displayName": { "type": "string", "maxLength": 128 },
+        "role": { "type": "string", "enum": ["admin", "user"] },
+        "startDate": { "type": "string" },
+        "endDate": { "type": "string" },
+        "status": { "type": "string", "enum": ["active", "locked"] },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" },
+        "notes": { "type": "string", "maxLength": 512 },
+        "addedBy": { "type": "string", "maxLength": 256 }
+      },
+      "required": ["id", "email", "displayName", "role", "startDate", "endDate", "status"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "userProfile",
+      "description": "Private user profiles restricted to the owner"
+    },
+    "/sessions/{sessionId}": {
+      "schema": "examSession",
+      "description": "Exam sessions created by teachers"
+    },
+    "/sessions/{sessionId}/submissions/{submissionId}": {
+      "schema": "gradedSubmission",
+      "description": "Student exam submissions for a session"
+    },
+    "/members/{memberId}": {
+      "schema": "appMember",
+      "description": "Whitelist of authorized teachers and admins with expiration control"
+    }
+  }
+}

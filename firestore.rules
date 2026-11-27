@@ -1,0 +1,163 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isSignedInAndVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isRootAdmin() {
+      return isSignedInAndVerified() && request.auth.token.email == 'nttkiemtra@gmail.com';
+    }
+
+    function isOwner(userId) {
+      return isSignedInAndVerified() && request.auth.uid == userId;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidUser(data, userId) {
+      return data.userId == userId
+        && data.email is string && data.email.size() <= 256
+        && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 128))
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 1024))
+        && (!('role' in data) || (data.role in ['teacher', 'admin']))
+        && (!('twoFactorEnabled' in data) || (data.twoFactorEnabled is bool));
+    }
+
+    function isValidSession(data) {
+      return data.teacherId == request.auth.uid
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 256
+        && (!('className' in data) || (data.className is string && data.className.size() <= 64))
+        && (!('subject' in data) || (data.subject is string && data.subject.size() <= 128))
+        && (!('templateId' in data) || (data.templateId is string && data.templateId.size() <= 128))
+        && (!('defaultCode' in data) || (data.defaultCode is string && data.defaultCode.size() <= 32))
+        && (!('academicYear' in data) || (data.academicYear is string && data.academicYear.size() <= 32))
+        && (!('semester' in data) || (data.semester is string && data.semester.size() <= 16))
+        && (!('isArchived' in data) || (data.isArchived is bool));
+    }
+
+    function isValidAiFeedbackMap(fb) {
+      return fb is map
+        && (!('evaluation' in fb) || (fb.evaluation is string && fb.evaluation.size() <= 1024))
+        && (!('strength' in fb) || (fb.strength is string && fb.strength.size() <= 1024))
+        && (!('improvement' in fb) || (fb.improvement is string && fb.improvement.size() <= 1024))
+        && (!('message' in fb) || (fb.message is string && fb.message.size() <= 1024));
+    }
+
+    function isValidSubmission(data, sessionId) {
+      return data.teacherId == request.auth.uid
+        && data.sessionId == sessionId
+        && data.studentName is string && data.studentName.size() > 0 && data.studentName.size() <= 128
+        && (!('studentId' in data) || (data.studentId is string && data.studentId.size() <= 64))
+        && (!('className' in data) || (data.className is string && data.className.size() <= 64))
+        && (!('examCode' in data) || (data.examCode is string && data.examCode.size() <= 32))
+        && data.totalScore is number && data.totalScore >= 0 && data.totalScore <= 10
+        && (!('scoreP1' in data) || (data.scoreP1 is number && data.scoreP1 >= 0 && data.scoreP1 <= 10))
+        && (!('scoreP2' in data) || (data.scoreP2 is number && data.scoreP2 >= 0 && data.scoreP2 <= 10))
+        && (!('scoreP3' in data) || (data.scoreP3 is number && data.scoreP3 >= 0 && data.scoreP3 <= 10))
+        && (!('scoreP4' in data) || (data.scoreP4 is number && data.scoreP4 >= 0 && data.scoreP4 <= 10))
+        && (!('aiFeedback' in data) || (data.aiFeedback is string && data.aiFeedback.size() <= 2048) || isValidAiFeedbackMap(data.aiFeedback));
+    }
+
+    function isValidMember(data) {
+      return data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.email is string && data.email.size() > 0 && data.email.size() <= 256
+        && data.displayName is string && data.displayName.size() > 0 && data.displayName.size() <= 128
+        && data.role in ['admin', 'user']
+        && data.status in ['active', 'locked']
+        && data.startDate is string && data.startDate.size() <= 32
+        && data.endDate is string && data.endDate.size() <= 32
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 512))
+        && (!('addedBy' in data) || (data.addedBy is string && data.addedBy.size() <= 256));
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId) && isOwner(userId)
+        && isValidUser(incoming(), userId)
+        && (isRootAdmin() || !('role' in incoming()) || incoming().role == 'teacher');
+      allow update: if isValidId(userId) && isOwner(userId)
+        && isValidUser(incoming(), userId)
+        && incoming().userId == existing().userId
+        && (isRootAdmin() || !('role' in incoming()) || incoming().role == existing().role || incoming().role == 'teacher');
+      allow delete: if isValidId(userId) && isOwner(userId);
+    }
+
+    match /sessions/{sessionId} {
+      allow get: if isValidId(sessionId) && isSignedInAndVerified() && existing().teacherId == request.auth.uid;
+      allow list: if isSignedInAndVerified() && existing().teacherId == request.auth.uid;
+      allow create: if isValidId(sessionId) && isSignedInAndVerified() && isValidSession(incoming());
+      allow update: if isValidId(sessionId) && isSignedInAndVerified()
+        && existing().teacherId == request.auth.uid
+        && incoming().teacherId == existing().teacherId
+        && isValidSession(incoming());
+      allow delete: if isValidId(sessionId) && isSignedInAndVerified() && existing().teacherId == request.auth.uid;
+
+      match /submissions/{submissionId} {
+        allow get: if isValidId(sessionId) && isValidId(submissionId) && isSignedInAndVerified() && existing().teacherId == request.auth.uid;
+        allow list: if isValidId(sessionId) && isSignedInAndVerified() && existing().teacherId == request.auth.uid;
+        allow create: if isValidId(sessionId) && isValidId(submissionId) && isSignedInAndVerified()
+          && isValidSubmission(incoming(), sessionId);
+        allow update: if isValidId(sessionId) && isValidId(submissionId) && isSignedInAndVerified()
+          && existing().teacherId == request.auth.uid
+          && incoming().teacherId == existing().teacherId
+          && incoming().sessionId == existing().sessionId
+          && isValidSubmission(incoming(), sessionId);
+        allow delete: if isValidId(sessionId) && isValidId(submissionId) && isSignedInAndVerified() && existing().teacherId == request.auth.uid;
+      }
+    }
+
+    match /members/{memberId} {
+      allow get: if isValidId(memberId) && (
+        isRootAdmin() ||
+        (isSignedInAndVerified() && (
+          existing().email == request.auth.token.email ||
+          existing().addedBy == request.auth.token.email
+        ))
+      );
+      allow list: if isRootAdmin() || (
+        isSignedInAndVerified() && (
+          existing().email == request.auth.token.email ||
+          existing().addedBy == request.auth.token.email
+        )
+      );
+      allow create: if isValidId(memberId) && isSignedInAndVerified() && isValidMember(incoming()) && (
+        isRootAdmin() || (
+          incoming().addedBy == request.auth.token.email &&
+          incoming().role == 'user' &&
+          incoming().email != 'nttkiemtra@gmail.com'
+        )
+      );
+      allow update: if isValidId(memberId) && isSignedInAndVerified() && isValidMember(incoming()) && (
+        isRootAdmin() || (
+          existing().addedBy == request.auth.token.email &&
+          incoming().addedBy == existing().addedBy &&
+          incoming().email == existing().email &&
+          incoming().role == 'user'
+        )
+      );
+      allow delete: if isValidId(memberId) && isSignedInAndVerified()
+        && existing().email != 'nttkiemtra@gmail.com'
+        && (isRootAdmin() || existing().addedBy == request.auth.token.email);
+    }
+  }
+}

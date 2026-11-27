@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Chấm Trắc Nghiệm OMR - AI Smart Grader</title>
+    <meta name="description" content="Ứng dụng chấm trắc nghiệm bằng camera thông minh, phân tích phổ điểm, đồng bộ Google Drive và lưu trữ đám mây an toàn." />
+    <meta property="og:title" content="Chấm Trắc Nghiệm OMR - AI Smart Grader" />
+    <meta property="og:description" content="Ứng dụng chấm trắc nghiệm bằng camera thông minh, phân tích phổ điểm, đồng bộ Google Drive và lưu trữ đám mây an toàn." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&display=swap"
+      rel="stylesheet"
+    />
+    <script>
+      // Ignore WebSocket / HMR disconnection errors in AI Studio iframe environment
+      window.addEventListener('unhandledrejection', function (e) {
+        if (
+          e.reason &&
+          (e.reason.message?.includes('WebSocket') ||
+           e.reason.message?.includes('ws') ||
+           e.reason.stack?.includes('@vite/client'))
+        ) {
+          e.preventDefault();
+        }
+      });
+      window.addEventListener('error', function (e) {
+        if (
+          e.message?.includes('WebSocket') ||
+          e.filename?.includes('@vite/client')
+        ) {
+          e.preventDefault();
+        }
+      });
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
+

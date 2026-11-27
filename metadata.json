@@ -1,0 +1,6 @@
+{
+  "name": "Chấm Trắc Nghiệm OMR - AI Smart Grader",
+  "description": "Ứng dụng chấm trắc nghiệm bằng camera thông minh, phân tích phổ điểm, đồng bộ Google Drive và lưu trữ đám mây an toàn.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
