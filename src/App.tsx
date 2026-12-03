@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Header } from './components/Header';
 import { NavigationTabs, TabType } from './components/NavigationTabs';
 import { ScannerTab } from './components/ScannerTab';
@@ -28,7 +28,8 @@ import {
   checkMemberAccess,
   calculateDaysRemaining,
   DEFAULT_MEMBERS,
-  ROOT_ADMIN_EMAIL
+  ROOT_ADMIN_EMAIL,
+  SUPPORT_CONTACT_EMAIL
 } from './services/memberService';
 import {
   AlertTriangle,
@@ -61,11 +62,12 @@ import {
   initAuth,
   syncSessionToCloud,
   syncSubmissionToCloud,
+  fetchAllUserDataFromCloud,
+  isQuotaExceededError,
   deleteSessionFromCloud,
   deleteSubmissionFromCloud,
   clearSubmissionsFromCloud,
   testConnection,
-  createLocalTeacherProfile,
   logout
 } from './services/firebase';
 import { createDriveFolder, uploadFileToDrive } from './services/drive';
@@ -153,34 +155,42 @@ export default function App() {
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [isOnline, setIsOnline] = useState(navigator.onLine);
   const [user, setUser] = useState<User | null>(null);
-  const [userProfile, setUserProfile] = useState<UserProfile | null>(() => {
-    const base = createLocalTeacherProfile();
-    const saved2Fa = getSaved2FaForEmail(base.email);
-    return {
-      ...base,
-      twoFactorEnabled: saved2Fa.enabled,
-      twoFactorPin: saved2Fa.pin
-    };
-  });
+  const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
+  const [isCheckingMemberAccess, setIsCheckingMemberAccess] = useState(false);
+  const [isSignInModalOpen, setIsSignInModalOpen] = useState(false);
+  const [signInModalMessage, setSignInModalMessage] = useState<string | null>(null);
 
   const [currentTab, setCurrentTab] = useState<TabType>('scanner');
-  const [members, setMembers] = useState<AppMember[]>(() => {
-    try {
-      const saved = localStorage.getItem('omr_members_whitelist');
-      return saved ? JSON.parse(saved) : DEFAULT_MEMBERS;
-    } catch {
-      return DEFAULT_MEMBERS;
-    }
-  });
+  const [members, setMembers] = useState<AppMember[]>(() => [...DEFAULT_MEMBERS]);
 
   const [dismissExpiryBanner, setDismissExpiryBanner] = useState(false);
+  const autoCloudRestoredUidRef = useRef<string | null>(null);
 
-  // Sync members from Firestore on load and when online
+  // Sync members from Firestore whenever signed-in user or network status changes
   useEffect(() => {
+    let cancelled = false;
+    if (!user) {
+      setMembers([...DEFAULT_MEMBERS]);
+      setIsCheckingMemberAccess(false);
+      return;
+    }
+    setIsCheckingMemberAccess(true);
     fetchMembersFromCloud()
-      .then(list => setMembers(list))
-      .catch(err => console.warn('Fetch members note:', err));
-  }, [isOnline]);
+      .then(list => {
+        if (!cancelled) {
+          setMembers(list);
+        }
+      })
+      .catch(err => console.warn('Fetch members note:', err))
+      .finally(() => {
+        if (!cancelled) {
+          setIsCheckingMemberAccess(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.uid, isOnline]);
 
   const [sessions, setSessions] = useState<ExamSession[]>(() => {
     try {
@@ -317,31 +327,41 @@ export default function App() {
   const [proofModalRecord, setProofModalRecord] = useState<GradedRecord | null>(null);
   const [regradingRecord, setRegradingRecord] = useState<GradedRecord | null>(null);
 
-  // Auth access check (whitelist, lock, expiration)
-  const activeEmail = user?.email || userProfile?.email || '';
+  // Auth access check (whitelist, lock, expiration) — only real signed-in Google accounts can grade
+  const activeEmail = user?.email || '';
   const authStatus: MemberAuthStatus = checkMemberAccess(activeEmail, members);
-  const isAccessBlocked = !authStatus.isWhitelisted || authStatus.isExpired || authStatus.isLocked;
+  const canGrade = Boolean(
+    user &&
+      !isCheckingMemberAccess &&
+      authStatus.isWhitelisted &&
+      !authStatus.isExpired &&
+      !authStatus.isLocked
+  );
+  const isSignedInButBlocked = Boolean(user && !isCheckingMemberAccess && !canGrade);
 
   // Synchronize userProfile role with whitelist role
   useEffect(() => {
-    if (userProfile?.email) {
+    if (user && userProfile?.email) {
       const normEmail = userProfile.email.toLowerCase();
       const isRoot = normEmail === ROOT_ADMIN_EMAIL;
       const matched = members.find(m => m.email.toLowerCase() === normEmail);
       const expectedRole = isRoot || matched?.role === 'admin' ? 'admin' : 'user';
       if (userProfile.role !== expectedRole) {
-        setUserProfile(prev => prev ? { ...prev, role: expectedRole } : null);
+        setUserProfile(prev => (prev ? { ...prev, role: expectedRole } : null));
       }
     }
-  }, [members, userProfile?.email]);
+  }, [user, members, userProfile?.email]);
 
-  // Count expiring soon members for tab badge
-  const membersExpiringCount = members.filter(m => {
-    const d = calculateDaysRemaining(m.endDate);
-    return m.status === 'active' && d >= 0 && d <= 10;
-  }).length;
+  // Count expiring soon members for tab badge (only visible to signed-in admins)
+  const membersExpiringCount =
+    userProfile?.role === 'admin'
+      ? members.filter(m => {
+          const d = calculateDaysRemaining(m.endDate);
+          return m.status === 'active' && d >= 0 && d <= 10;
+        }).length
+      : 0;
 
-  // Monitor network status
+  // Monitor network status and Firebase Auth state
   useEffect(() => {
     const handleOnline = () => {
       setIsOnline(true);
@@ -353,27 +373,25 @@ export default function App() {
 
     // Initialize Auth listener
     const unsubscribe = initAuth(
-      (currentUser) => {
+      currentUser => {
         setUser(currentUser);
         const email = currentUser.email || '';
         const isRootAdmin = email.toLowerCase() === ROOT_ADMIN_EMAIL;
-        const matched = members.find(m => m.email.toLowerCase() === email.toLowerCase());
-        const role = isRootAdmin || matched?.role === 'admin' ? 'admin' : 'user';
-
         const saved2Fa = getSaved2FaForEmail(email);
 
         setUserProfile({
           userId: currentUser.uid,
           email,
-          displayName: currentUser.displayName || matched?.displayName || 'Trần Hữu Châu',
+          displayName: currentUser.displayName || email.split('@')[0] || 'Giáo viên',
           photoURL: currentUser.photoURL || '',
-          role,
+          role: isRootAdmin ? 'admin' : 'user',
           twoFactorEnabled: saved2Fa.enabled,
           twoFactorPin: saved2Fa.pin
         });
       },
       () => {
         setUser(null);
+        setUserProfile(null);
       }
     );
 
@@ -382,7 +400,7 @@ export default function App() {
       window.removeEventListener('offline', handleOffline);
       unsubscribe();
     };
-  }, [members]);
+  }, []);
 
   // Save changes to localStorage
   useEffect(() => {
@@ -481,10 +499,35 @@ export default function App() {
       if (record.className) setFilterClassName(record.className);
     }
 
-    // If online & user is signed in, seamlessly sync to Firestore
-    if (user && isOnline) {
+    // If online & authorized user is signed in, ensure parent session exists on Cloud first, then sync submission
+    if (user && canGrade && isOnline) {
       try {
+        const targetSessId = record.sessionId || 'default_session';
+        const parentSession =
+          sessions.find(s => s.id === targetSessId) || {
+            id: targetSessId,
+            name: record.sessionName || 'Đợt chấm',
+            className: record.className || '',
+            classes: record.className ? [record.className] : [],
+            subject: activeSession?.subject || '',
+            templateId: activeTemplate.id,
+            defaultCode: record.examCode || '101',
+            createdAt: new Date().toLocaleDateString('vi-VN'),
+            academicYear: activeSession?.academicYear || '2026 - 2027',
+            semester: activeSession?.semester || 'HK1',
+            isArchived: false
+          };
+        const sigMap = readSyncedSessionSignatures(user.uid);
+        const parentSig = getSessionSyncSignature(parentSession);
+        if (sigMap[parentSession.id] !== parentSig) {
+          await syncSessionToCloud(parentSession);
+          sigMap[parentSession.id] = parentSig;
+          writeSyncedSessionSignatures(user.uid, sigMap);
+        }
         await syncSubmissionToCloud(record);
+        setRecords(prev =>
+          prev.map(r => (r.id === record.id ? { ...r, syncedToCloud: true } : r))
+        );
       } catch (e) {
         console.warn('Sync record error:', e);
       }
@@ -520,7 +563,7 @@ export default function App() {
     if (confirmed) {
       deleteProofImage(id);
       setRecords(prev => prev.filter(r => r.id !== id));
-      if (user && isOnline && target) {
+      if (user && canGrade && isOnline && target) {
         deleteSubmissionFromCloud(target.sessionId, id).catch(console.warn);
       }
       appToast('Đã xóa bài thi khỏi sổ điểm.', 'info');
@@ -533,7 +576,7 @@ export default function App() {
     const prevRecords = [...records];
     clearAllProofImages();
     setRecords([]);
-    if (user && isOnline && prevRecords.length > 0) {
+    if (user && canGrade && isOnline && prevRecords.length > 0) {
       clearSubmissionsFromCloud(prevRecords).catch(console.warn);
     }
     appToast('Đã dọn sạch toàn bộ bài thi trong Sổ Điểm.', 'info');
@@ -594,7 +637,7 @@ export default function App() {
       setAnswerKeys(snapshotUpdate ? snapshotUpdate.uniformKeys : updatedKeys);
     }
 
-    if (snapshotUpdate && user && isOnline) {
+    if (snapshotUpdate && user && canGrade && isOnline) {
       syncSessionToCloud(snapshotUpdate.next).catch(console.warn);
     }
   };
@@ -641,7 +684,7 @@ export default function App() {
       setAnswerKeys(snapshotUpdate.uniformMap);
     }
 
-    if (snapshotUpdate && user && isOnline) {
+    if (snapshotUpdate && user && canGrade && isOnline) {
       syncSessionToCloud(snapshotUpdate.next).catch(console.warn);
     }
   };
@@ -722,7 +765,7 @@ export default function App() {
       setAnswerKeys(snapshotUpdate.nextKeys);
     }
 
-    if (snapshotUpdate && user && isOnline) {
+    if (snapshotUpdate && user && canGrade && isOnline) {
       syncSessionToCloud(snapshotUpdate.next).catch(console.warn);
     }
 
@@ -786,7 +829,7 @@ export default function App() {
       setCurrentTab('answerKeys');
     }
 
-    if (user && isOnline) {
+    if (user && canGrade && isOnline) {
       syncSessionToCloud(newSess).catch(console.warn);
     }
   };
@@ -879,7 +922,7 @@ export default function App() {
       }
     }
 
-    if (snapshot?.next && user && isOnline) {
+    if (snapshot?.next && user && canGrade && isOnline) {
       syncSessionToCloud(snapshot.next).catch(console.warn);
     }
 
@@ -911,7 +954,7 @@ export default function App() {
       })
     );
 
-    if (updatedTarget && user && isOnline) {
+    if (updatedTarget && user && canGrade && isOnline) {
       syncSessionToCloud(updatedTarget).catch(console.warn);
     }
   };
@@ -935,7 +978,7 @@ export default function App() {
     }
 
     const updatedTarget = updatedSessions.find(s => s.id === sessionId);
-    if (updatedTarget && user && isOnline) {
+    if (updatedTarget && user && canGrade && isOnline) {
       syncSessionToCloud(updatedTarget).catch(console.warn);
     }
   };
@@ -977,7 +1020,7 @@ export default function App() {
       }
     }
 
-    if (user && isOnline) {
+    if (user && canGrade && isOnline) {
       deleteSessionFromCloud(sessionId).catch(console.warn);
     }
   };
@@ -994,7 +1037,7 @@ export default function App() {
     setFilterSessionId('ALL');
     setFilterClassName('ALL');
 
-    if (user && isOnline && oldSessionIds.length > 0) {
+    if (user && canGrade && isOnline && oldSessionIds.length > 0) {
       Promise.allSettled(oldSessionIds.map(id => deleteSessionFromCloud(id))).catch(console.warn);
     }
     return true;
@@ -1200,6 +1243,10 @@ export default function App() {
 
   // Export to Google Drive
   const handleExportToDrive = async (overrideSessionId?: string, overrideClassName?: string) => {
+    if (!canGrade) {
+      handleRequireGradingAuth();
+      return;
+    }
     const targetRecords = getExportTargetRecords(overrideSessionId, overrideClassName);
 
     if (targetRecords.length === 0) {
@@ -1242,15 +1289,321 @@ export default function App() {
     }
   };
 
-  const handleQuickTeacherSignIn = () => {
-    const base = createLocalTeacherProfile();
-    const saved2Fa = getSaved2FaForEmail(base.email);
-    setUserProfile({
-      ...base,
-      twoFactorEnabled: saved2Fa.enabled,
-      twoFactorPin: saved2Fa.pin
-    });
+  const handleOpenSignInModal = (message?: string | null) => {
+    setSignInModalMessage(message ?? null);
+    setIsSignInModalOpen(true);
   };
+
+  const handleRequireGradingAuth = () => {
+    if (user && isCheckingMemberAccess) {
+      appToast('Đang kiểm tra quyền tài khoản, vui lòng thử lại sau giây lát...', 'info', 2200);
+      return;
+    }
+    if (user && !canGrade) {
+      handleOpenSignInModal(
+        authStatus.message ||
+          `Tài khoản (${user.email}) chưa được cấp quyền sử dụng chức năng chấm bài. Vui lòng đổi Gmail đã được cấp phép hoặc liên hệ ${SUPPORT_CONTACT_EMAIL}.`
+      );
+      return;
+    }
+    handleOpenSignInModal(
+      `Vui lòng đăng nhập bằng tài khoản Google để sử dụng chức năng chấm bài, hoặc liên hệ ${SUPPORT_CONTACT_EMAIL} để được cấp quyền sử dụng.`
+    );
+  };
+
+  const getSessionSyncSignature = (s: ExamSession): string => {
+    try {
+      return JSON.stringify({
+        id: s.id,
+        name: s.name,
+        className: s.className,
+        classes: s.classes,
+        subject: s.subject,
+        templateId: s.templateId,
+        defaultCode: s.defaultCode,
+        academicYear: s.academicYear,
+        semester: s.semester,
+        isArchived: Boolean(s.isArchived),
+        answerKeys: s.answerKeys,
+        answerKeysByTemplate: s.answerKeysByTemplate,
+        scoringByTemplate: s.scoringByTemplate
+      });
+    } catch {
+      return `${s.id}:${s.name}:${s.templateId}`;
+    }
+  };
+
+  const readSyncedSessionSignatures = (uid: string): Record<string, string> => {
+    try {
+      const raw = localStorage.getItem(`omr_synced_sessions_${uid}`);
+      return raw ? (JSON.parse(raw) as Record<string, string>) : {};
+    } catch {
+      return {};
+    }
+  };
+
+  const writeSyncedSessionSignatures = (uid: string, map: Record<string, string>) => {
+    try {
+      localStorage.setItem(`omr_synced_sessions_${uid}`, JSON.stringify(map));
+    } catch {
+      // ignore quota
+    }
+  };
+
+  // Optimized incremental sync: only push changed sessions & unsynced records to save Firestore write quota
+  const handleSyncPendingToCloud = async (
+    onProgress?: (msg: string) => void
+  ): Promise<{ syncedSessions: number; syncedRecords: number; alreadyUpToDate: boolean } | null> => {
+    if (!user || !canGrade) {
+      handleRequireGradingAuth();
+      return null;
+    }
+
+    const prevSigMap = readSyncedSessionSignatures(user.uid);
+    const nextSigMap: Record<string, string> = { ...prevSigMap };
+
+    const pendingRecords = records.filter(r => r.syncedToCloud !== true);
+    const pendingSessionMap = new Map<string, ExamSession>();
+    sessions.forEach(s => {
+      if (prevSigMap[s.id] !== getSessionSyncSignature(s)) {
+        pendingSessionMap.set(s.id, s);
+      }
+    });
+    // Ensure every pending record has its parent session created on Cloud (required by Master Gate rule)
+    pendingRecords.forEach(rec => {
+      const sid = rec.sessionId || 'default_session';
+      if (!prevSigMap[sid] && !pendingSessionMap.has(sid)) {
+        const existingSess = sessions.find(s => s.id === sid);
+        pendingSessionMap.set(
+          sid,
+          existingSess || {
+            id: sid,
+            name: rec.sessionName || 'Đợt chấm',
+            className: rec.className || '',
+            classes: rec.className ? [rec.className] : [],
+            subject: activeSession?.subject || '',
+            templateId: activeTemplate.id,
+            defaultCode: rec.examCode || '101',
+            createdAt: new Date().toLocaleDateString('vi-VN'),
+            academicYear: activeSession?.academicYear || '2026 - 2027',
+            semester: activeSession?.semester || 'HK1',
+            isArchived: false
+          }
+        );
+      }
+    });
+    const pendingSessions = Array.from(pendingSessionMap.values());
+
+    if (pendingSessions.length === 0 && pendingRecords.length === 0) {
+      return { syncedSessions: 0, syncedRecords: 0, alreadyUpToDate: true };
+    }
+
+    let syncedSessions = 0;
+    let syncedRecords = 0;
+    const syncedRecordIds = new Set<string>();
+
+    try {
+      for (let i = 0; i < pendingSessions.length; i++) {
+        const s = pendingSessions[i];
+        onProgress?.(`Đang đồng bộ đợt chấm (${i + 1}/${pendingSessions.length})...`);
+        await syncSessionToCloud(s);
+        nextSigMap[s.id] = getSessionSyncSignature(s);
+        syncedSessions++;
+      }
+
+      for (let i = 0; i < pendingRecords.length; i++) {
+        const rec = pendingRecords[i];
+        onProgress?.(`Đang đồng bộ bài thi mới/cập nhật (${i + 1}/${pendingRecords.length})...`);
+        await syncSubmissionToCloud(rec);
+        syncedRecordIds.add(rec.id);
+        syncedRecords++;
+      }
+    } catch (err) {
+      if (syncedSessions > 0) {
+        writeSyncedSessionSignatures(user.uid, nextSigMap);
+      }
+      if (syncedRecordIds.size > 0) {
+        setRecords(prev =>
+          prev.map(r => (syncedRecordIds.has(r.id) ? { ...r, syncedToCloud: true } : r))
+        );
+      }
+      if (isQuotaExceededError(err)) {
+        throw new Error(
+          'Hạn mức miễn phí trong ngày của Cloud Firestore đã đạt giới hạn (sẽ tự đặt lại vào ngày mai). Dữ liệu vẫn được lưu an toàn trên máy — thầy/cô có thể dùng Xuất .JSON / Tải .ZIP.'
+        );
+      }
+      throw err;
+    }
+
+    writeSyncedSessionSignatures(user.uid, nextSigMap);
+    if (syncedRecordIds.size > 0) {
+      setRecords(prev =>
+        prev.map(r => (syncedRecordIds.has(r.id) ? { ...r, syncedToCloud: true } : r))
+      );
+    }
+
+    return { syncedSessions, syncedRecords, alreadyUpToDate: false };
+  };
+
+  // Restore signed-in teacher's own sessions & graded records from Cloud Firestore (smart merge, keeps local images)
+  const handleRestoreFromCloud = async (
+    onProgress?: (msg: string) => void
+  ): Promise<{
+    restoredSessions: number;
+    restoredRecords: number;
+    newlyAddedRecords: number;
+    totalCloudSessions: number;
+    totalCloudRecords: number;
+  } | null> => {
+    if (!user || !canGrade) {
+      handleRequireGradingAuth();
+      return null;
+    }
+
+    onProgress?.('Đang tải dữ liệu của tài khoản từ Cloud Firestore...');
+    let cloudData: { sessions: ExamSession[]; records: GradedRecord[] };
+    try {
+      cloudData = await fetchAllUserDataFromCloud();
+    } catch (err) {
+      if (isQuotaExceededError(err)) {
+        throw new Error(
+          'Hạn mức đọc miễn phí trong ngày của Cloud Firestore đã đạt giới hạn (sẽ tự đặt lại vào ngày mai).'
+        );
+      }
+      throw err;
+    }
+
+    const { sessions: cloudSessions, records: cloudRecords } = cloudData;
+    if (cloudSessions.length === 0 && cloudRecords.length === 0) {
+      return {
+        restoredSessions: 0,
+        restoredRecords: 0,
+        newlyAddedRecords: 0,
+        totalCloudSessions: 0,
+        totalCloudRecords: 0
+      };
+    }
+
+    const normalizedCloudSessions: ExamSession[] = cloudSessions.map(s => {
+      const normalizedClasses = mergeClassLists(
+        s.classes,
+        parseClassListInput(s.className || '')
+      );
+      const resolvedTemplateId = REMOVED_PRESET_IDS.has(s.templateId)
+        ? 'tmpl_htm_12_2_1_1'
+        : s.templateId || 'tmpl_htm_12_2_1_1';
+      const baseKeys: Record<string, AnswerKeyData> =
+        s.answerKeys && Object.keys(s.answerKeys).length > 0
+          ? s.answerKeys
+          : JSON.parse(JSON.stringify(DEFAULT_ANSWER_KEYS));
+      const keysByTemplate = {
+        ...(s.answerKeysByTemplate || {}),
+        [resolvedTemplateId]: s.answerKeysByTemplate?.[resolvedTemplateId] || baseKeys
+      };
+      const configuredFlag = s.answerKeyConfigured !== false;
+      const configuredByTemplate = {
+        ...(s.answerKeyConfiguredByTemplate || {}),
+        [resolvedTemplateId]: s.answerKeyConfiguredByTemplate?.[resolvedTemplateId] ?? configuredFlag
+      };
+      return {
+        ...s,
+        classes: normalizedClasses,
+        className: normalizedClasses.length === 1 ? normalizedClasses[0] : s.className || '',
+        templateId: resolvedTemplateId,
+        answerKeys: keysByTemplate[resolvedTemplateId],
+        answerKeyConfigured: configuredByTemplate[resolvedTemplateId],
+        answerKeysByTemplate: keysByTemplate,
+        answerKeyConfiguredByTemplate: configuredByTemplate,
+        academicYear: s.academicYear || '2026 - 2027',
+        semester: s.semester || 'HK1',
+        isArchived: Boolean(s.isArchived)
+      };
+    });
+
+    let addedOrUpdatedSessions = 0;
+    const existingSessionIds = new Set(sessions.map(s => s.id));
+    normalizedCloudSessions.forEach(s => {
+      if (!existingSessionIds.has(s.id)) addedOrUpdatedSessions++;
+    });
+
+    if (normalizedCloudSessions.length > 0) {
+      setSessions(prev => {
+        const byId = new Map(prev.map(s => [s.id, s]));
+        normalizedCloudSessions.forEach(cs => {
+          byId.set(cs.id, cs);
+        });
+        return Array.from(byId.values());
+      });
+      if (!activeSessionId && normalizedCloudSessions[0]?.id) {
+        setActiveSessionId(normalizedCloudSessions[0].id);
+      }
+      const sigMap = readSyncedSessionSignatures(user.uid);
+      normalizedCloudSessions.forEach(cs => {
+        sigMap[cs.id] = getSessionSyncSignature(cs);
+      });
+      writeSyncedSessionSignatures(user.uid, sigMap);
+    }
+
+    let restoredNewOrMergedCount = 0;
+    if (cloudRecords.length > 0) {
+      const existingById = new Map(records.map(r => [r.id, r]));
+      cloudRecords.forEach(cr => {
+        if (!existingById.has(cr.id)) restoredNewOrMergedCount++;
+      });
+
+      setRecords(prev => {
+        const prevMap = new Map(prev.map(r => [r.id, r]));
+        cloudRecords.forEach(cr => {
+          const local = prevMap.get(cr.id);
+          if (local) {
+            // Preserve local unsynced edits and local proof image if present
+            if (local.syncedToCloud === false) return;
+            prevMap.set(cr.id, {
+              ...cr,
+              annotatedImgData: local.annotatedImgData || cr.annotatedImgData,
+              syncedToCloud: true
+            });
+          } else {
+            prevMap.set(cr.id, { ...cr, syncedToCloud: true });
+          }
+        });
+        return Array.from(prevMap.values());
+      });
+    }
+
+    return {
+      restoredSessions: addedOrUpdatedSessions || normalizedCloudSessions.length,
+      restoredRecords: restoredNewOrMergedCount || cloudRecords.length,
+      newlyAddedRecords: restoredNewOrMergedCount,
+      totalCloudSessions: normalizedCloudSessions.length,
+      totalCloudRecords: cloudRecords.length
+    };
+  };
+
+  // Automatically smart-merge teacher's Cloud Firestore sessions & records once per sign-in (enables seamless Phone -> PC viewing)
+  useEffect(() => {
+    if (!user?.uid) {
+      autoCloudRestoredUidRef.current = null;
+      return;
+    }
+    if (!canGrade || !isOnline) return;
+    if (autoCloudRestoredUidRef.current === user.uid) return;
+    autoCloudRestoredUidRef.current = user.uid;
+
+    handleRestoreFromCloud()
+      .then(res => {
+        if (res && res.newlyAddedRecords > 0) {
+          appToast(
+            `Đã tự động tải ${res.newlyAddedRecords} bài chấm từ Cloud Firestore về thiết bị này.`,
+            'info',
+            3600
+          );
+        }
+      })
+      .catch(err => {
+        console.warn('Auto cloud restore note:', err);
+      });
+  }, [user?.uid, canGrade, isOnline]);
 
   const handleSignOut = async () => {
     try {
@@ -1274,9 +1627,15 @@ export default function App() {
           isOnline={isOnline}
           user={user}
           userProfile={userProfile}
+          authStatus={authStatus}
+          canGrade={canGrade}
+          isCheckingAccess={isCheckingMemberAccess}
+          isSignInModalOpen={isSignInModalOpen}
+          signInModalMessage={signInModalMessage}
+          onOpenSignInModal={handleOpenSignInModal}
+          onCloseSignInModal={() => setIsSignInModalOpen(false)}
           onOpenSecurity={() => setCurrentTab('security')}
           onOpenGoogleDrive={() => handleExportToDrive()}
-          onQuickTeacherSignIn={handleQuickTeacherSignIn}
           onSignOut={handleSignOut}
         />
 
@@ -1289,19 +1648,76 @@ export default function App() {
         />
       </div>
 
+      {/* GUEST PREVIEW BANNER (unauthenticated users can browse all tabs, must sign in to grade) */}
+      {!user && (
+        <div className="bg-indigo-50 text-indigo-950 px-3.5 py-2 sm:px-6 border-b border-indigo-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2 min-w-0">
+            <Lock className="w-3.5 h-3.5 shrink-0 text-indigo-600" />
+            <span className="font-medium leading-snug">
+              Bạn đang xem giao diện ứng dụng. Vui lòng <strong>đăng nhập</strong> để thực hiện chấm bài hoặc liên hệ{' '}
+              <a
+                href={`mailto:${SUPPORT_CONTACT_EMAIL}`}
+                className="font-bold text-indigo-700 underline hover:text-indigo-900"
+              >
+                {SUPPORT_CONTACT_EMAIL}
+              </a>
+              .
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => handleRequireGradingAuth()}
+            className="px-3 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-[11px] font-bold shadow-xs transition shrink-0"
+          >
+            Đăng nhập ngay
+          </button>
+        </div>
+      )}
+
+      {/* SIGNED IN BUT UNAUTHORIZED / EXPIRED / LOCKED BANNER */}
+      {isSignedInButBlocked && (
+        <div className="bg-rose-50 text-rose-950 px-3.5 py-2.5 sm:px-6 border-b border-rose-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600" />
+            <span className="font-semibold leading-snug">
+              {authStatus.message ||
+                `Tài khoản (${activeEmail}) chưa được cấp quyền chấm bài. Vui lòng liên hệ ${SUPPORT_CONTACT_EMAIL}.`}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <a
+              href={`mailto:${SUPPORT_CONTACT_EMAIL}?subject=${encodeURIComponent(
+                `[OMR] Yêu cầu cấp quyền / gia hạn tài khoản: ${activeEmail}`
+              )}`}
+              className="inline-flex items-center gap-1 px-2.5 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-[11px] font-bold transition"
+            >
+              <Mail className="w-3 h-3" />
+              <span>Liên hệ {SUPPORT_CONTACT_EMAIL}</span>
+            </a>
+            <button
+              type="button"
+              onClick={() => handleOpenSignInModal(authStatus.message || null)}
+              className="px-2.5 py-1 bg-white hover:bg-rose-100 text-rose-800 border border-rose-300 rounded-lg text-[11px] font-bold transition"
+            >
+              Đổi tài khoản
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* EXPIRING SOON BANNER */}
-      {!isAccessBlocked && authStatus.isExpiringSoon && !dismissExpiryBanner && (
+      {canGrade && authStatus.isExpiringSoon && !dismissExpiryBanner && (
         <div className="bg-amber-500 text-slate-950 px-3.5 py-2 sm:px-6 shadow-sm border-b border-amber-600 flex items-center justify-between gap-3 text-xs font-semibold">
           <div className="flex items-center gap-2 min-w-0">
             <AlertTriangle className="w-4 h-4 shrink-0 text-slate-950 animate-bounce" />
             <span className="truncate">
               {authStatus.message ||
-                `Tài khoản của Thầy/Cô sẽ hết hạn sau ${authStatus.daysRemaining} ngày (ngày ${authStatus.member?.endDate}). Vui lòng liên hệ Quản trị viên (${ROOT_ADMIN_EMAIL}) để được gia hạn.`}
+                `Tài khoản của Thầy/Cô sẽ hết hạn sau ${authStatus.daysRemaining} ngày (ngày ${authStatus.member?.endDate}). Vui lòng liên hệ ${SUPPORT_CONTACT_EMAIL} để được gia hạn.`}
             </span>
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <a
-              href={`mailto:${ROOT_ADMIN_EMAIL}?subject=${encodeURIComponent(
+              href={`mailto:${SUPPORT_CONTACT_EMAIL}?subject=${encodeURIComponent(
                 `[OMR] Yêu cầu gia hạn tài khoản OMR: ${activeEmail}`
               )}`}
               className="px-2.5 py-1 bg-slate-950 hover:bg-slate-900 text-amber-300 rounded-lg text-[11px] font-bold shadow-sm transition"
@@ -1319,73 +1735,8 @@ export default function App() {
         </div>
       )}
 
-      {/* MAIN CONTENT AREA */}
-      {isAccessBlocked ? (
-        <main className="flex-1 max-w-2xl w-full mx-auto p-4 sm:p-6 lg:p-8 flex items-center justify-center">
-          <div className="bg-white border border-slate-200 rounded-3xl p-6 sm:p-8 shadow-xl text-center space-y-5 w-full">
-            <div className="w-16 h-16 mx-auto rounded-2xl bg-rose-50 border border-rose-200 flex items-center justify-center text-rose-500 shadow-inner">
-              {authStatus.isExpired ? (
-                <AlertTriangle className="w-8 h-8 text-rose-600" />
-              ) : (
-                <Lock className="w-8 h-8 text-rose-600" />
-              )}
-            </div>
-
-            <div>
-              <h2 className="text-lg sm:text-xl font-bold text-slate-800">
-                {authStatus.isExpired
-                  ? 'Tài Khoản Đã Hết Hạn Sử Dụng'
-                  : authStatus.isLocked
-                  ? 'Tài Khoản Đang Bị Khóa'
-                  : 'Tài Khoản Chưa Được Cấp Phép Truy Cập'}
-              </h2>
-              <p className="text-xs sm:text-sm text-slate-600 mt-2 font-medium">
-                {authStatus.message ||
-                  'Chỉ những Gmail được thêm vào mới có thể đăng nhập và sử dụng chức năng của app.'}
-              </p>
-            </div>
-
-            <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 text-xs text-left space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-slate-500 font-medium">Tài khoản hiện tại:</span>
-                <span className="font-bold text-slate-800 font-mono">{activeEmail || '(Chưa đăng nhập)'}</span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-slate-500 font-medium">Quản trị viên liên hệ:</span>
-                <span className="font-bold text-indigo-700 font-mono">{ROOT_ADMIN_EMAIL}</span>
-              </div>
-              {authStatus.member && (
-                <div className="flex items-center justify-between">
-                  <span className="text-slate-500 font-medium">Hạn sử dụng ghi nhận:</span>
-                  <span className="font-bold text-rose-600 font-mono">{authStatus.member.endDate}</span>
-                </div>
-              )}
-            </div>
-
-            <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
-              <a
-                href={`mailto:${ROOT_ADMIN_EMAIL}?subject=${encodeURIComponent(
-                  `[OMR] Yêu cầu cấp quyền / gia hạn tài khoản: ${activeEmail}`
-                )}&body=${encodeURIComponent(
-                  `Kính gửi Quản trị viên,\n\nTôi là giáo viên sử dụng tài khoản Gmail: ${activeEmail}.\nTôi gửi yêu cầu xin được cấp quyền / gia hạn thời gian sử dụng phần mềm OMR.\n\nXin trân trọng cảm ơn!`
-                )}`}
-                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold shadow-md transition"
-              >
-                <Mail className="w-4 h-4" />
-                <span>Gửi Email Yêu Cầu Cho Quản Trị Viên</span>
-              </a>
-
-              <button
-                onClick={handleSignOut}
-                className="w-full sm:w-auto px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold transition"
-              >
-                Đăng Xuất / Đổi Tài Khoản
-              </button>
-            </div>
-          </div>
-        </main>
-      ) : (
-        <main className="flex-1 max-w-7xl w-full mx-auto p-3 sm:p-6 lg:p-8">
+      {/* MAIN CONTENT AREA (always viewable; grading actions gated by auth + whitelist) */}
+      <main className="flex-1 max-w-7xl w-full mx-auto p-3 sm:p-6 lg:p-8">
           {currentTab === 'scanner' && (
             <ScannerTab
               language={language}
@@ -1424,6 +1775,8 @@ export default function App() {
               onDownloadZip={() => handleDownloadZip()}
               onExportClassZip={(sessId, cls) => handleDownloadZip(sessId, cls)}
               onExportClassCsv={(sessId, cls) => handleExportCsv('standard', sessId, cls)}
+              canGrade={canGrade}
+              onRequireAuth={handleRequireGradingAuth}
             />
           )}
 
@@ -1528,14 +1881,18 @@ export default function App() {
             <SecurityTab
               language={language}
               userProfile={userProfile}
+              canGrade={canGrade}
               onUpdateUserProfile={handleUpdateUserProfile}
               sessions={sessions}
               records={records}
               onImportArchive={handleImportArchive}
+              onSyncToCloud={handleSyncPendingToCloud}
+              onRestoreFromCloud={handleRestoreFromCloud}
+              onOpenHistory={() => setCurrentTab('history')}
+              onRequireAuth={handleRequireGradingAuth}
             />
           )}
         </main>
-      )}
 
       {/* FOOTER */}
       <footer className="mt-auto py-5 border-t border-slate-200 bg-white text-center text-xs text-slate-500">

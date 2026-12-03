@@ -4,7 +4,6 @@ import type { ViteDevServer } from 'vite';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
-import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 
 dotenv.config();
 
@@ -32,13 +31,22 @@ async function startServer() {
       ? (envPort || 3000)
       : (envPort && envPort !== 8080 ? envPort : Number(process.env.DEFAULT_APP_PORT) || 3000);
 
+  app.get('/health', (_req, res) => {
+    res.status(200).json({ status: 'ok' });
+  });
+
   app.use(express.json({ limit: '20mb' }));
   app.use(express.static(path.resolve(__dirname, 'public')));
 
-  let aiClient: GoogleGenAI | null = null;
-  function getAiClient(): GoogleGenAI {
+  let aiClient: any = null;
+  let genaiModPromise: Promise<typeof import('@google/genai')> | null = null;
+  async function getAiClient() {
+    if (!genaiModPromise) {
+      genaiModPromise = import('@google/genai');
+    }
+    const genai = await genaiModPromise;
     if (!aiClient) {
-      aiClient = new GoogleGenAI({
+      aiClient = new genai.GoogleGenAI({
         apiKey: process.env.GEMINI_API_KEY,
         httpOptions: {
           headers: {
@@ -47,7 +55,7 @@ async function startServer() {
         },
       });
     }
-    return aiClient;
+    return { ai: aiClient, ThinkingLevel: genai.ThinkingLevel };
   }
 
   async function withTimeout<T>(promise: Promise<T>, ms: number = 15000): Promise<T> {
@@ -72,8 +80,8 @@ async function startServer() {
       throw new Error('GEMINI_API_KEY not configured, using built-in pedagogical engine');
     }
 
-    const ai = getAiClient();
-    const candidates: Array<{ model: string; thinkingLevel: ThinkingLevel }> = [
+    const { ai, ThinkingLevel } = await getAiClient();
+    const candidates = [
       { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW },
       { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL },
     ];
@@ -328,22 +336,24 @@ Chỉ trả về JSON hợp lệ.`;
     let vitePromise: Promise<ViteDevServer> | null = null;
     const getVite = () => {
       if (!vitePromise) {
-        vitePromise = import('vite').then(({ createServer: createViteServer }) =>
-          createViteServer({
-            server: {
-              middlewareMode: true,
-              allowedHosts: true,
-              hmr: disableHmr ? false : true,
-              ws: disableHmr ? false : { server },
-              watch: disableHmr ? null : {},
-            },
-            appType: 'spa',
-          })
-        );
-        vitePromise.catch((err) => {
-          console.error('Failed to initialize Vite dev server:', err);
-          process.exit(1);
-        });
+        vitePromise = import('vite')
+          .then(({ createServer: createViteServer }) =>
+            createViteServer({
+              server: {
+                middlewareMode: true,
+                allowedHosts: true,
+                hmr: disableHmr ? false : { server },
+                ws: disableHmr ? false : undefined,
+                watch: disableHmr ? null : {},
+              },
+              appType: 'spa',
+            })
+          )
+          .catch((err) => {
+            console.error('Failed to initialize Vite dev server:', err);
+            vitePromise = null;
+            throw err;
+          });
       }
       return vitePromise;
     };

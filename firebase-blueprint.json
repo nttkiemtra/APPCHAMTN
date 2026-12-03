@@ -8,22 +8,25 @@
         "userId": { "type": "string", "maxLength": 128 },
         "email": { "type": "string", "maxLength": 256 },
         "displayName": { "type": "string", "maxLength": 128 },
+        "photoURL": { "type": "string", "maxLength": 1024 },
         "twoFactorEnabled": { "type": "boolean" },
         "role": { "type": "string", "enum": ["teacher", "admin"] },
-        "createdAt": { "type": "string" },
-        "updatedAt": { "type": "string" }
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["userId", "email"]
     },
     "examSession": {
       "title": "ExamSession",
-      "description": "An exam grading session for a specific class and subject",
+      "description": "An exam grading session for a specific class and subject scoped per teacher",
       "type": "object",
       "properties": {
-        "sessionId": { "type": "string", "maxLength": 128 },
+        "id": { "type": "string", "maxLength": 128 },
+        "cloudDocId": { "type": "string", "maxLength": 128 },
         "teacherId": { "type": "string", "maxLength": 128 },
         "name": { "type": "string", "maxLength": 256 },
         "className": { "type": "string", "maxLength": 64 },
+        "classes": { "type": "array", "description": "Bounded list of class names (max 50)" },
         "subject": { "type": "string", "maxLength": 128 },
         "templateId": { "type": "string", "maxLength": 128 },
         "defaultCode": { "type": "string", "maxLength": 32 },
@@ -31,19 +34,27 @@
         "semester": { "type": "string", "maxLength": 16 },
         "isArchived": { "type": "boolean" },
         "totalGraded": { "type": "number" },
-        "createdAt": { "type": "string" },
-        "updatedAt": { "type": "string" }
+        "answerKeys": { "type": "object" },
+        "answerKeyConfigured": { "type": "boolean" },
+        "answerKeysByTemplate": { "type": "object" },
+        "answerKeyConfiguredByTemplate": { "type": "object" },
+        "scoringByTemplate": { "type": "object" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
       },
-      "required": ["sessionId", "teacherId", "name", "className"]
+      "required": ["id", "teacherId", "name"]
     },
     "gradedSubmission": {
       "title": "GradedSubmission",
-      "description": "Individual student test result with OMR details",
+      "description": "Individual student test result with OMR details (without base64 images)",
       "type": "object",
       "properties": {
-        "submissionId": { "type": "string", "maxLength": 128 },
+        "id": { "type": "string", "maxLength": 128 },
         "sessionId": { "type": "string", "maxLength": 128 },
+        "logicalSessionId": { "type": "string", "maxLength": 128 },
+        "sessionName": { "type": "string", "maxLength": 256 },
         "teacherId": { "type": "string", "maxLength": 128 },
+        "timestamp": { "type": "string", "maxLength": 64 },
         "studentName": { "type": "string", "maxLength": 128 },
         "studentId": { "type": "string", "maxLength": 64 },
         "className": { "type": "string", "maxLength": 64 },
@@ -53,19 +64,17 @@
         "scoreP2": { "type": "number" },
         "scoreP3": { "type": "number" },
         "scoreP4": { "type": "number" },
-        "aiFeedback": {
-          "type": "object",
-          "properties": {
-            "evaluation": { "type": "string", "maxLength": 1024 },
-            "strength": { "type": "string", "maxLength": 1024 },
-            "improvement": { "type": "string", "maxLength": 1024 },
-            "message": { "type": "string", "maxLength": 1024 }
-          }
-        },
-        "feedback": { "type": "string", "maxLength": 2048 },
-        "createdAt": { "type": "string" }
+        "annotatedImgData": { "type": "string", "maxLength": 0 },
+        "breakdownP1": { "type": "array" },
+        "breakdownP2": { "type": "array" },
+        "breakdownP3": { "type": "array" },
+        "breakdownP4": { "type": "array" },
+        "aiFeedback": { "type": "object" },
+        "syncedToCloud": { "type": "boolean" },
+        "sheetFingerprint": { "type": "string", "maxLength": 256 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
       },
-      "required": ["submissionId", "sessionId", "teacherId", "studentName", "totalScore"]
+      "required": ["id", "sessionId", "teacherId", "studentName", "totalScore"]
     },
     "appMember": {
       "title": "AppMember",
@@ -76,11 +85,11 @@
         "email": { "type": "string", "maxLength": 256 },
         "displayName": { "type": "string", "maxLength": 128 },
         "role": { "type": "string", "enum": ["admin", "user"] },
-        "startDate": { "type": "string" },
-        "endDate": { "type": "string" },
+        "startDate": { "type": "string", "maxLength": 32 },
+        "endDate": { "type": "string", "maxLength": 32 },
         "status": { "type": "string", "enum": ["active", "locked"] },
-        "createdAt": { "type": "string" },
-        "updatedAt": { "type": "string" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 },
         "notes": { "type": "string", "maxLength": 512 },
         "addedBy": { "type": "string", "maxLength": 256 }
       },
@@ -94,15 +103,15 @@
     },
     "/sessions/{sessionId}": {
       "schema": "examSession",
-      "description": "Exam sessions created by teachers"
+      "description": "Exam sessions owned by authorized teachers"
     },
     "/sessions/{sessionId}/submissions/{submissionId}": {
       "schema": "gradedSubmission",
-      "description": "Student exam submissions for a session"
+      "description": "Student exam submissions under a teacher-owned session"
     },
     "/members/{memberId}": {
       "schema": "appMember",
-      "description": "Whitelist of authorized teachers and admins with expiration control"
+      "description": "Whitelist of authorized teachers and admins managed strictly by admins"
     }
   }
 }

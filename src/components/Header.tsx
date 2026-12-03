@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import {
   Camera,
-  CheckCircle2,
   Volume2,
   VolumeX,
   Globe,
@@ -11,10 +10,14 @@ import {
   CloudOff,
   LogOut,
   User as UserIcon,
-  HardDrive
+  HardDrive,
+  Lock,
+  Mail,
+  AlertTriangle
 } from 'lucide-react';
-import { Language, UserProfile } from '../types';
-import { googleSignIn, logout } from '../services/firebase';
+import { Language, MemberAuthStatus, UserProfile } from '../types';
+import { googleSignIn } from '../services/firebase';
+import { SUPPORT_CONTACT_EMAIL } from '../services/memberService';
 import { User } from 'firebase/auth';
 
 interface HeaderProps {
@@ -25,9 +28,15 @@ interface HeaderProps {
   isOnline: boolean;
   user: User | null;
   userProfile: UserProfile | null;
+  authStatus?: MemberAuthStatus;
+  canGrade?: boolean;
+  isCheckingAccess?: boolean;
+  isSignInModalOpen: boolean;
+  signInModalMessage?: string | null;
+  onOpenSignInModal: (message?: string | null) => void;
+  onCloseSignInModal: () => void;
   onOpenSecurity: () => void;
   onOpenGoogleDrive: () => void;
-  onQuickTeacherSignIn: () => void;
   onSignOut: () => void;
 }
 
@@ -39,17 +48,23 @@ export const Header: React.FC<HeaderProps> = ({
   isOnline,
   user,
   userProfile,
+  authStatus,
+  canGrade = false,
+  isCheckingAccess = false,
+  isSignInModalOpen,
+  signInModalMessage,
+  onOpenSignInModal,
+  onCloseSignInModal,
   onOpenSecurity,
   onOpenGoogleDrive,
-  onQuickTeacherSignIn,
   onSignOut
 }) => {
   const [isSigningIn, setIsSigningIn] = useState(false);
-  const [showSignInModal, setShowSignInModal] = useState(false);
   const [popupNotice, setPopupNotice] = useState<string | null>(null);
 
   const isVi = language === 'vi';
-  const activeProfile = user || userProfile;
+  const activeProfile = user ? userProfile || user : null;
+  const isSignedInButBlocked = Boolean(user && !isCheckingAccess && !canGrade);
 
   const handleGoogleSignInClick = async () => {
     setIsSigningIn(true);
@@ -57,30 +72,26 @@ export const Header: React.FC<HeaderProps> = ({
     try {
       const res = await googleSignIn();
       if (res.user) {
-        setShowSignInModal(false);
+        onCloseSignInModal();
       } else if (res.popupBlocked) {
         setPopupNotice(
           isVi
-            ? 'Cửa sổ đăng nhập bị trình duyệt chặn (do chạy trong iFrame). Đã tự động kích hoạt tài khoản Giáo viên THCS Hồ Tùng Mậu.'
-            : 'Popup blocked by browser inside iframe. Activated local Teacher account.'
+            ? `Cửa sổ đăng nhập Google bị trình duyệt chặn hoặc đã bị đóng. Vui lòng cho phép cửa sổ bật lên (pop-up) hoặc mở ứng dụng ở tab trình duyệt mới để đăng nhập, hoặc liên hệ ${SUPPORT_CONTACT_EMAIL}.`
+            : `Google sign-in popup was blocked or closed. Please allow pop-ups or open the app in a new tab, or contact ${SUPPORT_CONTACT_EMAIL}.`
         );
-        onQuickTeacherSignIn();
       } else if (res.error) {
         setPopupNotice(res.error);
-        onQuickTeacherSignIn();
       }
     } catch (err: any) {
       console.warn('Google sign in note:', err?.message || err);
-      onQuickTeacherSignIn();
+      setPopupNotice(
+        isVi
+          ? `Không thể hoàn tất đăng nhập Google. Vui lòng thử lại hoặc liên hệ ${SUPPORT_CONTACT_EMAIL}.`
+          : `Could not complete Google sign-in. Please try again or contact ${SUPPORT_CONTACT_EMAIL}.`
+      );
     } finally {
       setIsSigningIn(false);
     }
-  };
-
-  const handleTeacherQuickAuth = () => {
-    onQuickTeacherSignIn();
-    setShowSignInModal(false);
-    setPopupNotice(null);
   };
 
   return (
@@ -164,21 +175,25 @@ export const Header: React.FC<HeaderProps> = ({
           {/* User Account / Profile */}
           {activeProfile ? (
             <div className="flex items-center space-x-1.5 pl-0.5">
-              <button
-                onClick={onOpenGoogleDrive}
-                className="flex items-center justify-center gap-1 min-w-[36px] min-h-[36px] px-2.5 py-1.5 rounded-lg bg-indigo-600/35 hover:bg-indigo-600/55 text-indigo-100 text-xs font-semibold border border-indigo-400/40 transition"
-                title="Quản lý đồng bộ Google Drive"
-              >
-                <HardDrive className="w-4 h-4 text-emerald-400" />
-                <span className="hidden sm:inline">Drive</span>
-              </button>
+              {canGrade && (
+                <button
+                  onClick={onOpenGoogleDrive}
+                  className="flex items-center justify-center gap-1 min-w-[36px] min-h-[36px] px-2.5 py-1.5 rounded-lg bg-indigo-600/35 hover:bg-indigo-600/55 text-indigo-100 text-xs font-semibold border border-indigo-400/40 transition"
+                  title="Quản lý đồng bộ Google Drive"
+                >
+                  <HardDrive className="w-4 h-4 text-emerald-400" />
+                  <span className="hidden sm:inline">Drive</span>
+                </button>
+              )}
 
               <div className="flex items-center gap-1.5 bg-slate-800 py-0.5 pl-1.5 pr-0.5 rounded-lg border border-slate-700">
                 {'photoURL' in activeProfile && activeProfile.photoURL ? (
                   <img
                     src={activeProfile.photoURL}
                     alt={activeProfile.displayName || 'Teacher'}
-                    className="w-6 h-6 rounded-full object-cover ring-1 ring-emerald-400"
+                    className={`w-6 h-6 rounded-full object-cover ring-1 ${
+                      isSignedInButBlocked ? 'ring-rose-400' : 'ring-emerald-400'
+                    }`}
                   />
                 ) : (
                   <div className="w-6 h-6 rounded-full bg-indigo-600 flex items-center justify-center text-[11px] font-bold text-white uppercase">
@@ -188,10 +203,21 @@ export const Header: React.FC<HeaderProps> = ({
                 <span className="text-xs font-medium text-slate-100 max-w-[96px] truncate hidden md:inline">
                   {activeProfile.displayName || activeProfile.email?.split('@')[0]}
                 </span>
-                {userProfile?.role === 'admin' && (
-                  <span className="hidden md:inline px-1.5 py-0.5 bg-indigo-500/30 text-indigo-200 text-[11px] font-bold rounded border border-indigo-400/40">
-                    Admin
-                  </span>
+                {isSignedInButBlocked ? (
+                  <button
+                    type="button"
+                    onClick={() => onOpenSignInModal(authStatus?.message || null)}
+                    className="hidden md:inline px-1.5 py-0.5 bg-rose-500/30 hover:bg-rose-500/45 text-rose-200 text-[11px] font-bold rounded border border-rose-400/40 transition"
+                    title="Tài khoản chưa được cấp phép hoặc đã hết hạn"
+                  >
+                    {authStatus?.isExpired ? 'Hết hạn' : authStatus?.isLocked ? 'Bị khóa' : 'Chưa cấp quyền'}
+                  </button>
+                ) : (
+                  userProfile?.role === 'admin' && (
+                    <span className="hidden md:inline px-1.5 py-0.5 bg-indigo-500/30 text-indigo-200 text-[11px] font-bold rounded border border-indigo-400/40">
+                      Admin
+                    </span>
+                  )
                 )}
                 <button
                   onClick={onSignOut}
@@ -204,53 +230,97 @@ export const Header: React.FC<HeaderProps> = ({
             </div>
           ) : (
             <button
-              onClick={() => setShowSignInModal(true)}
+              onClick={() => {
+                setPopupNotice(null);
+                onOpenSignInModal(null);
+              }}
               disabled={isSigningIn}
-              className="flex items-center gap-1 px-2 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold shadow-sm transition"
+              className="flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold shadow-sm transition"
             >
-              <UserIcon className="w-3 h-3" />
+              <UserIcon className="w-3.5 h-3.5" />
               <span>{isVi ? 'Đăng nhập' : 'Sign in'}</span>
             </button>
           )}
         </div>
       </div>
 
-      {/* SIGN IN MODAL */}
-      {showSignInModal && (
+      {/* SIGN IN / ACCESS REQUIRED MODAL */}
+      {isSignInModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
           <div className="bg-white text-slate-800 rounded-2xl shadow-2xl max-w-md w-full p-5 sm:p-6 relative border border-slate-200">
             <button
-              onClick={() => setShowSignInModal(false)}
-              className="absolute top-4 right-4 text-slate-400 hover:text-slate-600 text-lg font-bold"
+              onClick={() => {
+                setPopupNotice(null);
+                onCloseSignInModal();
+              }}
+              className="absolute top-3.5 right-3.5 w-8 h-8 flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 text-base font-bold transition"
+              title="Đóng"
             >
               ✕
             </button>
 
-            <div className="text-center mb-5">
-              <div className="w-12 h-12 bg-indigo-50 text-indigo-600 rounded-2xl flex items-center justify-center mx-auto mb-3 shadow-inner">
-                <UserIcon className="w-6 h-6" />
+            <div className="text-center mb-4">
+              <div
+                className={`w-12 h-12 rounded-2xl flex items-center justify-center mx-auto mb-3 shadow-inner ${
+                  isSignedInButBlocked
+                    ? 'bg-rose-50 text-rose-600 border border-rose-200'
+                    : 'bg-indigo-50 text-indigo-600 border border-indigo-100'
+                }`}
+              >
+                {isSignedInButBlocked ? (
+                  <AlertTriangle className="w-6 h-6" />
+                ) : (
+                  <Lock className="w-6 h-6" />
+                )}
               </div>
-              <h3 className="text-lg font-bold text-slate-900">
-                {isVi ? 'Đăng Nhập Tài Khoản Giáo Viên' : 'Teacher Authentication'}
+              <h3 className="text-base sm:text-lg font-bold text-slate-900">
+                {isSignedInButBlocked
+                  ? authStatus?.isExpired
+                    ? 'Tài Khoản Đã Hết Hạn Sử Dụng'
+                    : authStatus?.isLocked
+                      ? 'Tài Khoản Đang Bị Khóa'
+                      : 'Tài Khoản Chưa Được Cấp Phép'
+                  : isVi
+                    ? 'Đăng Nhập Để Sử Dụng Chấm Bài'
+                    : 'Sign In To Grade Exams'}
               </h3>
-              <p className="text-xs text-slate-500 mt-1">
-                {isVi
-                  ? 'Đồng bộ cơ sở dữ liệu Cloud Firestore, xuất Google Drive & quản lý bảo mật'
-                  : 'Sync to Cloud Firestore, export to Google Drive & configure 2FA'}
+              <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">
+                {signInModalMessage ||
+                  (isSignedInButBlocked
+                    ? authStatus?.message ||
+                      `Tài khoản (${user?.email}) chưa được cấp quyền chấm bài. Vui lòng liên hệ ${SUPPORT_CONTACT_EMAIL}.`
+                    : isVi
+                      ? `Vui lòng đăng nhập bằng tài khoản Google đã được cấp phép để sử dụng chức năng chấm bài, hoặc liên hệ ${SUPPORT_CONTACT_EMAIL} để được hỗ trợ cấp quyền.`
+                      : `Please sign in with an authorized Google account to grade exams, or contact ${SUPPORT_CONTACT_EMAIL}.`)}
               </p>
             </div>
 
+            {isSignedInButBlocked && user?.email && (
+              <div className="mb-4 p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-left space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-rose-700 font-medium">Gmail đang đăng nhập:</span>
+                  <span className="font-bold text-rose-900 font-mono truncate">{user.email}</span>
+                </div>
+                {authStatus?.member?.endDate && (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-rose-700 font-medium">Hạn sử dụng:</span>
+                    <span className="font-bold text-rose-900 font-mono">{authStatus.member.endDate}</span>
+                  </div>
+                )}
+              </div>
+            )}
+
             {popupNotice && (
-              <div className="mb-4 p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-800">
+              <div className="mb-4 p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-800 leading-relaxed">
                 {popupNotice}
               </div>
             )}
 
-            <div className="space-y-3">
+            <div className="space-y-2.5">
               <button
                 onClick={handleGoogleSignInClick}
                 disabled={isSigningIn}
-                className="w-full flex items-center justify-center gap-2 py-2.5 px-4 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold transition shadow-sm"
+                className="w-full flex items-center justify-center gap-2 py-2.5 px-4 bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white rounded-xl text-xs font-bold transition shadow-sm"
               >
                 <svg className="w-4 h-4" viewBox="0 0 24 24">
                   <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
@@ -258,21 +328,51 @@ export const Header: React.FC<HeaderProps> = ({
                   <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z" />
                   <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z" />
                 </svg>
-                <span>{isSigningIn ? (isVi ? 'Đang mở cửa sổ...' : 'Signing in...') : (isVi ? 'Đăng nhập với Google' : 'Sign in with Google')}</span>
+                <span>
+                  {isSigningIn
+                    ? isVi
+                      ? 'Đang mở cửa sổ đăng nhập Google...'
+                      : 'Opening Google Sign-in...'
+                    : isSignedInButBlocked
+                      ? isVi
+                        ? 'Đổi tài khoản Google khác'
+                        : 'Switch Google Account'
+                      : isVi
+                        ? 'Đăng nhập với Google'
+                        : 'Sign in with Google'}
+                </span>
               </button>
 
-              <button
-                onClick={handleTeacherQuickAuth}
-                className="w-full flex items-center justify-center gap-2 py-2.5 px-4 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition shadow-sm"
+              <a
+                href={`mailto:${SUPPORT_CONTACT_EMAIL}?subject=${encodeURIComponent(
+                  `[OMR] Yêu cầu cấp quyền / gia hạn sử dụng${user?.email ? `: ${user.email}` : ''}`
+                )}&body=${encodeURIComponent(
+                  `Kính gửi Thầy Trần Hữu Châu,\n\nTôi muốn đăng ký cấp quyền / gia hạn sử dụng ứng dụng Chấm Trắc Nghiệm OMR.\nGmail của tôi: ${user?.email || '(điền Gmail của bạn)'}\n\nXin cảm ơn!`
+                )}`}
+                className="w-full flex items-center justify-center gap-2 py-2.5 px-4 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 rounded-xl text-xs font-bold transition"
               >
-                <CheckCircle2 className="w-4 h-4" />
-                <span>{isVi ? 'Đăng nhập nhanh Giáo viên (nttkiemtra@gmail.com)' : 'Quick Teacher Sign-in (Offline/Online)'}</span>
-              </button>
+                <Mail className="w-4 h-4 text-indigo-600" />
+                <span>Liên hệ cấp quyền: {SUPPORT_CONTACT_EMAIL}</span>
+              </a>
+
+              {user && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPopupNotice(null);
+                    onSignOut();
+                    onCloseSignInModal();
+                  }}
+                  className="w-full py-2 px-4 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold transition"
+                >
+                  Đăng xuất về chế độ xem trước
+                </button>
+              )}
             </div>
 
             <div className="mt-4 pt-3 border-t border-slate-100 text-center">
-              <span className="text-[11px] text-slate-400">
-                Tài khoản mặc định: Thầy Trần Hữu Châu • THCS Hồ Tùng Mậu
+              <span className="text-[11px] text-slate-500">
+                Bạn vẫn có thể xem giao diện các thẻ chức năng trước khi đăng nhập.
               </span>
             </div>
           </div>

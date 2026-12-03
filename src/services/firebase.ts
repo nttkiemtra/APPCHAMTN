@@ -78,6 +78,7 @@ export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 // Google Auth Provider configured with Workspace Drive scope
 const provider = new GoogleAuthProvider();
 provider.addScope('https://www.googleapis.com/auth/drive.file');
+provider.setCustomParameters({ prompt: 'select_account' });
 
 let cachedAccessToken: string | null = null;
 let isSigningIn = false;
@@ -100,11 +101,7 @@ export const initAuth = (
 ) => {
   return onAuthStateChanged(auth, async (user: User | null) => {
     if (user) {
-      if (cachedAccessToken) {
-        if (onAuthSuccess) onAuthSuccess(user, cachedAccessToken);
-      } else if (!isSigningIn) {
-        if (onAuthFailure) onAuthFailure();
-      }
+      if (onAuthSuccess) onAuthSuccess(user, cachedAccessToken || '');
     } else {
       cachedAccessToken = null;
       if (onAuthFailure) onAuthFailure();
@@ -151,17 +148,6 @@ export const googleSignIn = async (): Promise<{ user: User | null; accessToken: 
   }
 };
 
-export const createLocalTeacherProfile = (): UserProfile => {
-  return {
-    userId: 'teacher_ntt',
-    email: 'nttkiemtra@gmail.com',
-    displayName: 'Trần Hữu Châu (Quản Trị)',
-    photoURL: '',
-    role: 'admin',
-    twoFactorEnabled: false
-  };
-};
-
 export const getAccessToken = async (): Promise<string | null> => {
   return cachedAccessToken;
 };
@@ -176,28 +162,64 @@ function clampStr(val: unknown, maxLen: number): string {
   return s.length > maxLen ? s.slice(0, maxLen) : s;
 }
 
+function sanitizeDocId(raw: string, maxLen: number = 128): string {
+  const cleaned = (raw || 'doc').replace(/[^a-zA-Z0-9_-]/g, '_');
+  return cleaned.length > maxLen ? cleaned.slice(0, maxLen) : cleaned || 'doc';
+}
+
+export function toCloudSessionDocId(uid: string, logicalSessionId: string): string {
+  const safeUid = sanitizeDocId(uid, 40);
+  const safeSess = sanitizeDocId(logicalSessionId || 'default_session', 80);
+  if (safeSess.startsWith(`${safeUid}_`)) {
+    return safeSess.slice(0, 128);
+  }
+  return `${safeUid}_${safeSess}`.slice(0, 128);
+}
+
 // Cloud Firestore sync utilities
 export async function syncSessionToCloud(session: ExamSession): Promise<void> {
   if (!auth.currentUser) return;
-  const path = `sessions/${session.id}`;
+  const uid = auth.currentUser.uid;
+  const logicalId = clampStr(session.id || 'default_session', 128);
+  const cloudDocId = toCloudSessionDocId(uid, logicalId);
+  const path = `sessions/${cloudDocId}`;
   try {
+    const cleanClasses = Array.isArray(session.classes)
+      ? session.classes.slice(0, 50).map(c => clampStr(c, 64)).filter(Boolean)
+      : undefined;
+
     const cleanSession: Record<string, any> = {
-      ...session,
+      id: logicalId,
+      cloudDocId,
+      teacherId: uid,
       name: clampStr(session.name || 'Đợt chấm', 256),
       className: clampStr(session.className || '', 64),
+      ...(cleanClasses ? { classes: cleanClasses } : {}),
       subject: clampStr(session.subject || '', 128),
       templateId: clampStr(session.templateId || '', 128),
       defaultCode: clampStr(session.defaultCode || '101', 32),
+      createdAt: clampStr(session.createdAt || new Date().toLocaleDateString('vi-VN'), 64),
+      updatedAt: new Date().toISOString(),
+      ...(typeof session.totalGraded === 'number' && Number.isFinite(session.totalGraded)
+        ? { totalGraded: Math.max(0, Math.min(100000, session.totalGraded)) }
+        : {}),
+      ...(session.answerKeys ? { answerKeys: session.answerKeys } : {}),
+      ...(typeof session.answerKeyConfigured === 'boolean'
+        ? { answerKeyConfigured: session.answerKeyConfigured }
+        : {}),
+      ...(session.answerKeysByTemplate ? { answerKeysByTemplate: session.answerKeysByTemplate } : {}),
+      ...(session.answerKeyConfiguredByTemplate
+        ? { answerKeyConfiguredByTemplate: session.answerKeyConfiguredByTemplate }
+        : {}),
+      ...(session.scoringByTemplate ? { scoringByTemplate: session.scoringByTemplate } : {}),
       academicYear: clampStr(session.academicYear || '2026 - 2027', 32),
       semester: clampStr(session.semester || 'HK1', 16),
-      isArchived: Boolean(session.isArchived),
-      teacherId: auth.currentUser.uid,
-      updatedAt: new Date().toISOString()
+      isArchived: Boolean(session.isArchived)
     };
     Object.keys(cleanSession).forEach(k => {
       if (cleanSession[k] === undefined) delete cleanSession[k];
     });
-    await setDoc(doc(db, 'sessions', session.id), cleanSession, { merge: true });
+    await setDoc(doc(db, 'sessions', cloudDocId), cleanSession, { merge: true });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -205,8 +227,11 @@ export async function syncSessionToCloud(session: ExamSession): Promise<void> {
 
 export async function syncSubmissionToCloud(record: GradedRecord): Promise<void> {
   if (!auth.currentUser) return;
-  const sessionId = record.sessionId || 'default_session';
-  const path = `sessions/${sessionId}/submissions/${record.id}`;
+  const uid = auth.currentUser.uid;
+  const logicalSessionId = clampStr(record.sessionId || 'default_session', 128);
+  const cloudSessId = toCloudSessionDocId(uid, logicalSessionId);
+  const submissionDocId = sanitizeDocId(record.id, 128);
+  const path = `sessions/${cloudSessId}/submissions/${submissionDocId}`;
   try {
     let cleanAiFeedback: any = undefined;
     if (typeof record.aiFeedback === 'string') {
@@ -220,55 +245,113 @@ export async function syncSubmissionToCloud(record: GradedRecord): Promise<void>
       };
     }
 
-    // Do not store truncated base64 fragments in Firestore (would exceed 1MB or render broken images)
+    const clampScore = (v: unknown): number | undefined => {
+      if (typeof v !== 'number' || !Number.isFinite(v)) return undefined;
+      return Math.max(0, Math.min(10, v));
+    };
+
+    // Never store base64 sheet images in Firestore (1MB document limit & strict rule guard)
     const cleanRecord: Record<string, any> = {
-      ...record,
-      sessionId,
-      teacherId: auth.currentUser.uid,
+      id: submissionDocId,
+      sessionId: cloudSessId,
+      logicalSessionId,
+      sessionName: clampStr(record.sessionName || '', 256),
+      teacherId: uid,
+      timestamp: clampStr(record.timestamp || new Date().toLocaleString('vi-VN'), 64),
+      updatedAt: new Date().toISOString(),
       studentName: clampStr(record.studentName || 'Học sinh', 128),
       studentId: clampStr(record.studentId || '', 64),
       className: clampStr(record.className || '', 64),
       examCode: clampStr(record.examCode || '101', 32),
+      totalScore: clampScore(record.totalScore) ?? 0,
+      ...(clampScore(record.scoreP1) !== undefined ? { scoreP1: clampScore(record.scoreP1) } : {}),
+      ...(clampScore(record.scoreP2) !== undefined ? { scoreP2: clampScore(record.scoreP2) } : {}),
+      ...(clampScore(record.scoreP3) !== undefined ? { scoreP3: clampScore(record.scoreP3) } : {}),
+      ...(clampScore(record.scoreP4) !== undefined ? { scoreP4: clampScore(record.scoreP4) } : {}),
       annotatedImgData: '',
+      ...(Array.isArray(record.breakdownP1) ? { breakdownP1: record.breakdownP1.slice(0, 120) } : {}),
+      ...(Array.isArray(record.breakdownP2) ? { breakdownP2: record.breakdownP2.slice(0, 60) } : {}),
+      ...(Array.isArray(record.breakdownP3) ? { breakdownP3: record.breakdownP3.slice(0, 60) } : {}),
+      ...(Array.isArray(record.breakdownP4) ? { breakdownP4: record.breakdownP4.slice(0, 60) } : {}),
+      syncedToCloud: true,
+      ...(record.sheetFingerprint ? { sheetFingerprint: clampStr(record.sheetFingerprint, 256) } : {}),
       ...(cleanAiFeedback !== undefined ? { aiFeedback: cleanAiFeedback } : {})
     };
     Object.keys(cleanRecord).forEach(k => {
       if (cleanRecord[k] === undefined) delete cleanRecord[k];
     });
-    await setDoc(doc(db, 'sessions', sessionId, 'submissions', record.id), cleanRecord, { merge: true });
+    await setDoc(doc(db, 'sessions', cloudSessId, 'submissions', submissionDocId), cleanRecord, { merge: true });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
 
-export async function fetchUserSessionsFromCloud(): Promise<ExamSession[]> {
+interface CloudSessionEntry {
+  docId: string;
+  session: ExamSession;
+  updatedAt?: string;
+}
+
+async function fetchUserSessionEntriesFromCloud(): Promise<CloudSessionEntry[]> {
   if (!auth.currentUser) return [];
   const path = 'sessions';
   try {
     const q = query(collection(db, 'sessions'), where('teacherId', '==', auth.currentUser.uid));
     const querySnapshot = await getDocs(q);
-    const sessions: ExamSession[] = [];
+    const entries: CloudSessionEntry[] = [];
     querySnapshot.forEach(docSnap => {
-      sessions.push(docSnap.data() as ExamSession);
+      const raw = docSnap.data() as ExamSession & { cloudDocId?: string; updatedAt?: string };
+      const { cloudDocId: _c, updatedAt, ...rest } = raw;
+      entries.push({
+        docId: docSnap.id,
+        updatedAt,
+        session: {
+          ...rest,
+          id: raw.id || docSnap.id
+        }
+      });
     });
-    return sessions;
+    return entries;
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
 }
 
-export async function fetchSubmissionsFromCloud(sessionId: string): Promise<GradedRecord[]> {
+export async function fetchUserSessionsFromCloud(): Promise<ExamSession[]> {
+  const entries = await fetchUserSessionEntriesFromCloud();
+  const byLogicalId = new Map<string, CloudSessionEntry>();
+  entries.forEach(entry => {
+    const prev = byLogicalId.get(entry.session.id);
+    if (!prev || (entry.updatedAt || '') >= (prev.updatedAt || '')) {
+      byLogicalId.set(entry.session.id, entry);
+    }
+  });
+  return Array.from(byLogicalId.values()).map(e => e.session);
+}
+
+export async function fetchSubmissionsFromCloud(
+  cloudSessionDocId: string,
+  fallbackLogicalSessionId?: string
+): Promise<GradedRecord[]> {
   if (!auth.currentUser) return [];
-  const path = `sessions/${sessionId}/submissions`;
+  const path = `sessions/${cloudSessionDocId}/submissions`;
   try {
     const q = query(
-      collection(db, 'sessions', sessionId, 'submissions'),
+      collection(db, 'sessions', cloudSessionDocId, 'submissions'),
       where('teacherId', '==', auth.currentUser.uid)
     );
     const querySnapshot = await getDocs(q);
     const records: GradedRecord[] = [];
     querySnapshot.forEach(docSnap => {
-      records.push(docSnap.data() as GradedRecord);
+      const raw = docSnap.data() as GradedRecord & { logicalSessionId?: string; updatedAt?: string };
+      const { logicalSessionId, updatedAt: _u, ...rest } = raw;
+      records.push({
+        ...rest,
+        id: raw.id || docSnap.id,
+        sessionId: logicalSessionId || fallbackLogicalSessionId || raw.sessionId || cloudSessionDocId,
+        annotatedImgData: undefined,
+        syncedToCloud: true
+      });
     });
     return records;
   } catch (error) {
@@ -276,19 +359,88 @@ export async function fetchSubmissionsFromCloud(sessionId: string): Promise<Grad
   }
 }
 
+export async function fetchAllUserDataFromCloud(): Promise<{
+  sessions: ExamSession[];
+  records: GradedRecord[];
+}> {
+  if (!auth.currentUser) {
+    return { sessions: [], records: [] };
+  }
+
+  const entries = await fetchUserSessionEntriesFromCloud();
+
+  // Deduplicate logical sessions (prefer newest updatedAt if both legacy and UID-scoped docs exist)
+  const byLogicalId = new Map<string, CloudSessionEntry>();
+  entries.forEach(entry => {
+    const prev = byLogicalId.get(entry.session.id);
+    if (!prev || (entry.updatedAt || '') >= (prev.updatedAt || '')) {
+      byLogicalId.set(entry.session.id, entry);
+    }
+  });
+
+  // Fetch submissions from EVERY matching session docId (both UID-scoped and any legacy docs)
+  const submissionsLists = await Promise.all(
+    entries.map(entry =>
+      fetchSubmissionsFromCloud(entry.docId, entry.session.id).catch(() => [] as GradedRecord[])
+    )
+  );
+
+  // Also check legacy 'default_session' submissions if not already scanned
+  const scannedDocIds = new Set(entries.map(e => e.docId));
+  const scopedDefault = toCloudSessionDocId(auth.currentUser.uid, 'default_session');
+  for (const candidate of [scopedDefault, 'default_session']) {
+    if (!scannedDocIds.has(candidate)) {
+      try {
+        const legacyDefault = await fetchSubmissionsFromCloud(candidate, 'default_session');
+        if (legacyDefault.length > 0) {
+          submissionsLists.push(legacyDefault);
+        }
+      } catch {
+        // Ignore if not accessible
+      }
+    }
+  }
+
+  const recordMap = new Map<string, GradedRecord>();
+  submissionsLists.flat().forEach(rec => {
+    if (rec.id) {
+      recordMap.set(rec.id, rec);
+    }
+  });
+
+  return {
+    sessions: Array.from(byLogicalId.values()).map(e => e.session),
+    records: Array.from(recordMap.values())
+  };
+}
+
+export function isQuotaExceededError(err: unknown): boolean {
+  const msg = String((err as any)?.message || err || '').toLowerCase();
+  return msg.includes('quota exceeded') || msg.includes('resource-exhausted');
+}
+
+async function deleteSessionDocAndSubs(docId: string): Promise<void> {
+  if (!auth.currentUser) return;
+  const subsQuery = query(
+    collection(db, 'sessions', docId, 'submissions'),
+    where('teacherId', '==', auth.currentUser.uid)
+  );
+  const subsSnap = await getDocs(subsQuery);
+  await Promise.all(
+    subsSnap.docs.map(d => deleteDoc(doc(db, 'sessions', docId, 'submissions', d.id)))
+  );
+  await deleteDoc(doc(db, 'sessions', docId));
+}
+
 export async function deleteSessionFromCloud(sessionId: string): Promise<void> {
   if (!auth.currentUser) return;
-  const path = `sessions/${sessionId}`;
+  const scopedId = toCloudSessionDocId(auth.currentUser.uid, sessionId);
+  const path = `sessions/${scopedId}`;
   try {
-    const subsQuery = query(
-      collection(db, 'sessions', sessionId, 'submissions'),
-      where('teacherId', '==', auth.currentUser.uid)
-    );
-    const subsSnap = await getDocs(subsQuery);
-    await Promise.all(
-      subsSnap.docs.map(d => deleteDoc(doc(db, 'sessions', sessionId, 'submissions', d.id)))
-    );
-    await deleteDoc(doc(db, 'sessions', sessionId));
+    await deleteSessionDocAndSubs(scopedId);
+    if (scopedId !== sessionId) {
+      deleteSessionDocAndSubs(sessionId).catch(() => {});
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -297,9 +449,14 @@ export async function deleteSessionFromCloud(sessionId: string): Promise<void> {
 export async function deleteSubmissionFromCloud(sessionId: string, recordId: string): Promise<void> {
   if (!auth.currentUser || !recordId) return;
   const targetSessId = sessionId || 'default_session';
-  const path = `sessions/${targetSessId}/submissions/${recordId}`;
+  const scopedSessId = toCloudSessionDocId(auth.currentUser.uid, targetSessId);
+  const safeRecordId = sanitizeDocId(recordId, 128);
+  const path = `sessions/${scopedSessId}/submissions/${safeRecordId}`;
   try {
-    await deleteDoc(doc(db, 'sessions', targetSessId, 'submissions', recordId));
+    await deleteDoc(doc(db, 'sessions', scopedSessId, 'submissions', safeRecordId));
+    if (scopedSessId !== targetSessId) {
+      deleteDoc(doc(db, 'sessions', targetSessId, 'submissions', safeRecordId)).catch(() => {});
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }

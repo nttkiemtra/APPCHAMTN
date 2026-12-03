@@ -38,6 +38,20 @@ export interface P4ResultItem {
   points: number;
 }
 
+export interface SheetGridOffset {
+  dx: number;
+  dy: number;
+}
+
+export interface SheetBlockOffsets {
+  examCode: SheetGridOffset;
+  sbd: SheetGridOffset;
+  p1Cols: SheetGridOffset[];
+  p2: SheetGridOffset;
+  p3: SheetGridOffset;
+  p4: SheetGridOffset;
+}
+
 export interface OMRGradingResult {
   studentName: string;
   studentId?: string;
@@ -65,6 +79,7 @@ export interface OMRGradingResult {
   sbdTotalCols?: number;
   sbdError?: string;
   sheetFingerprint?: string;
+  blockOffsets?: SheetBlockOffsets;
 }
 
 export interface LearnedTemplateLayout {

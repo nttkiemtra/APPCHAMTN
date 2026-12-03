@@ -13,6 +13,7 @@ import { AppMember, MemberAuthStatus } from '../types';
 import { appAlert } from './dialogService';
 
 export const ROOT_ADMIN_EMAIL = 'nttkiemtra@gmail.com';
+export const SUPPORT_CONTACT_EMAIL = 'huuchauntt@gmail.com';
 
 /**
  * Returns current date formatted as YYYY-MM-DD
@@ -98,9 +99,14 @@ export function emailToDocId(email: string): string {
  */
 export async function fetchMembersFromCloud(): Promise<AppMember[]> {
   const path = 'members';
-  let membersList: AppMember[] = [];
+  const signedInEmail = auth.currentUser?.email?.trim().toLowerCase() || '';
 
-  // Try reading from localStorage first
+  // Unauthenticated guests only see default public metadata (no cached private member lists)
+  if (!signedInEmail) {
+    return [...DEFAULT_MEMBERS];
+  }
+
+  let membersList: AppMember[] = [];
   try {
     const cached = localStorage.getItem(LOCAL_STORAGE_MEMBERS_KEY);
     if (cached) {
@@ -111,7 +117,6 @@ export async function fetchMembersFromCloud(): Promise<AppMember[]> {
   }
 
   try {
-    const signedInEmail = auth.currentUser?.email?.trim().toLowerCase();
     if (signedInEmail === ROOT_ADMIN_EMAIL) {
       const q = query(collection(db, path));
       const snapshot = await getDocs(q);
@@ -125,17 +130,17 @@ export async function fetchMembersFromCloud(): Promise<AppMember[]> {
         for (const m of DEFAULT_MEMBERS) {
           await setDoc(doc(db, 'members', m.id), m, { merge: true });
         }
-        membersList = DEFAULT_MEMBERS;
+        membersList = [...DEFAULT_MEMBERS];
       }
-    } else if (signedInEmail) {
-      // Signed-in teacher/delegated admin: fetch only own whitelist record + any members added by them
+    } else {
+      // Signed-in teacher/delegated admin: query Firestore cleanly using allowed list filters
       const byIdMap = new Map<string, AppMember>();
-      membersList.forEach(m => byIdMap.set(m.id, m));
-      const ownSnap = await getDoc(doc(db, path, emailToDocId(signedInEmail)));
-      if (ownSnap.exists()) {
-        const m = ownSnap.data() as AppMember;
+      const ownQuery = query(collection(db, path), where('email', '==', signedInEmail));
+      const ownSnap = await getDocs(ownQuery);
+      ownSnap.forEach(docSnap => {
+        const m = docSnap.data() as AppMember;
         byIdMap.set(m.id, m);
-      }
+      });
       const addedSnap = await getDocs(
         query(collection(db, path), where('addedBy', '==', signedInEmail))
       );
@@ -144,13 +149,11 @@ export async function fetchMembersFromCloud(): Promise<AppMember[]> {
         byIdMap.set(m.id, m);
       });
       membersList = Array.from(byIdMap.values());
-    } else if (membersList.length === 0) {
-      membersList = DEFAULT_MEMBERS;
     }
   } catch (err) {
     console.warn('Cloud member fetch note (falling back to local cache):', err);
     if (membersList.length === 0) {
-      membersList = DEFAULT_MEMBERS;
+      membersList = [...DEFAULT_MEMBERS];
     }
   }
 
@@ -160,7 +163,7 @@ export async function fetchMembersFromCloud(): Promise<AppMember[]> {
     membersList.unshift(DEFAULT_MEMBERS[0]);
   }
 
-  // Update localStorage cache
+  // Update localStorage cache only for root admin or matched cloud list
   try {
     localStorage.setItem(LOCAL_STORAGE_MEMBERS_KEY, JSON.stringify(membersList));
   } catch (e) {
@@ -179,6 +182,7 @@ export async function saveMemberToCloud(member: AppMember): Promise<void> {
     id: member.id,
     email: member.email.trim().toLowerCase(),
     displayName: member.displayName.trim(),
+    ...(member.addedBy ? { addedBy: member.addedBy.trim().toLowerCase() } : {}),
     updatedAt: new Date().toISOString()
   };
   Object.keys(cleanMember).forEach(k => {
@@ -303,7 +307,7 @@ export function checkMemberAccess(
       isExpiringSoon: false,
       isLocked: false,
       member: null,
-      message: `Tài khoản (${normEmail}) chưa được cấp phép truy cập. Chỉ những Gmail được Quản trị viên thêm vào mới có thể sử dụng ứng dụng. Vui lòng liên hệ Quản trị viên (${ROOT_ADMIN_EMAIL}) để được cấp quyền.`
+      message: `Tài khoản (${normEmail}) chưa được cấp phép sử dụng chức năng chấm bài. Vui lòng đăng nhập bằng Gmail đã được cấp phép hoặc liên hệ ${SUPPORT_CONTACT_EMAIL} để được cấp quyền.`
     };
   }
 
@@ -316,7 +320,7 @@ export function checkMemberAccess(
       isExpiringSoon: false,
       isLocked: true,
       member: matched,
-      message: `Tài khoản (${normEmail}) đang bị tạm khóa. Vui lòng liên hệ Quản trị viên (${ROOT_ADMIN_EMAIL}) để được mở lại.`
+      message: `Tài khoản (${normEmail}) đang bị tạm khóa. Vui lòng liên hệ ${SUPPORT_CONTACT_EMAIL} để được hỗ trợ mở lại.`
     };
   }
 
@@ -331,7 +335,7 @@ export function checkMemberAccess(
       isExpiringSoon: false,
       isLocked: true,
       member: matched,
-      message: `Tài khoản đã hết hạn sử dụng vào ngày ${matched.endDate}. Do chưa được Quản trị viên gia hạn nên tài khoản đã tự động khóa. Vui lòng liên hệ Quản trị viên (${ROOT_ADMIN_EMAIL}) để được gia hạn sử dụng.`
+      message: `Tài khoản đã hết hạn sử dụng vào ngày ${matched.endDate}. Vui lòng liên hệ ${SUPPORT_CONTACT_EMAIL} để được gia hạn sử dụng.`
     };
   }
 
@@ -345,7 +349,7 @@ export function checkMemberAccess(
     isLocked: false,
     member: matched,
     message: isExpiringSoon
-      ? `Thông báo: Tài khoản của Thầy/Cô sẽ hết hạn sau ${daysRemaining} ngày (ngày ${matched.endDate}). Vui lòng liên hệ Quản trị viên (${ROOT_ADMIN_EMAIL}) để được gia hạn.`
+      ? `Thông báo: Tài khoản của Thầy/Cô sẽ hết hạn sau ${daysRemaining} ngày (ngày ${matched.endDate}). Vui lòng liên hệ ${SUPPORT_CONTACT_EMAIL} để được gia hạn.`
       : undefined
   };
 }

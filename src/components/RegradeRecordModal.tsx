@@ -17,9 +17,19 @@ import {
   P1ResultItem,
   P2ResultItem,
   P3ResultItem,
-  P4ResultItem
+  P4ResultItem,
+  SheetBlockOffsets
 } from '../types';
-import { computeAnswerSignature, DEFAULT_ANSWER_KEYS, drawOmrScoreBadgeAtAnchor, formatP3ItemLabel } from '../services/omr';
+import {
+  ANNOTATED_CANVAS_H,
+  computeAnswerSignature,
+  computeSheetBlockOffsets,
+  DEFAULT_ANSWER_KEYS,
+  drawOmrBottomSummaryBanner,
+  drawOmrScoreBadgeAtAnchor,
+  formatP3ItemLabel,
+  ZERO_GRID_OFFSET
+} from '../services/omr';
 
 interface RegradeRecordModalProps {
   language: Language;
@@ -174,6 +184,7 @@ export const RegradeRecordModal: React.FC<RegradeRecordModalProps> = ({
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const baseImageRef = useRef<HTMLImageElement | null>(null);
+  const blockOffsetsRef = useRef<SheetBlockOffsets | null>(null);
   const [imageReady, setImageReady] = useState(false);
 
   const hasValidBaseImage =
@@ -199,11 +210,19 @@ export const RegradeRecordModal: React.FC<RegradeRecordModalProps> = ({
   };
 
   const getP1OptionsCoords = (q: number) => {
+    const colIdx = Math.floor((q - 1) / 12);
+    const p1Off =
+      blockOffsetsRef.current?.p1Cols[colIdx] ||
+      blockOffsetsRef.current?.p1Cols[0] ||
+      ZERO_GRID_OFFSET;
     const learnedP1 = template?.learnedConfig?.p1Coords;
     if (learnedP1 && learnedP1[q - 1]) {
-      return learnedP1[q - 1].options;
+      return learnedP1[q - 1].options.map(o => ({
+        opt: o.opt,
+        x: o.x + p1Off.dx,
+        y: o.y + p1Off.dy
+      }));
     }
-    const colIdx = Math.floor((q - 1) / 12);
     const rowInCol = (q - 1) % 12;
     const rawY = DEFAULT_P1_YS[rowInCol] ?? 198 + rowInCol * 24;
     const baseXs =
@@ -214,69 +233,108 @@ export const RegradeRecordModal: React.FC<RegradeRecordModalProps> = ({
           : colIdx === 2
             ? [605, 628, 650, 673]
             : [715, 738, 760, 783];
-    return ['A', 'B', 'C', 'D'].map((opt, i) => ({ opt, x: baseXs[i], y: rawY }));
+    return ['A', 'B', 'C', 'D'].map((opt, i) => ({
+      opt,
+      x: baseXs[i] + p1Off.dx,
+      y: rawY + p1Off.dy
+    }));
   };
 
   const getP2SubCoords = (q: number) => {
+    const p2Off = blockOffsetsRef.current?.p2 || ZERO_GRID_OFFSET;
     const learnedP2 = template?.learnedConfig?.p2Coords;
     if (learnedP2 && learnedP2[q - 1]) {
-      return learnedP2[q - 1].subs;
+      return learnedP2[q - 1].subs.map(s => ({
+        sub: s.sub,
+        xd: s.xd + p2Off.dx,
+        xs: s.xs + p2Off.dx,
+        y: s.y + p2Off.dy
+      }));
     }
     const [xd, xs] = DEFAULT_P2_COLS[q] || [671, 694];
     return ['a', 'b', 'c', 'd'].map((sub, i) => ({
       sub,
-      xd,
-      xs,
-      y: DEFAULT_P2_YS[i] ?? 222 + i * 24
+      xd: xd + p2Off.dx,
+      xs: xs + p2Off.dx,
+      y: (DEFAULT_P2_YS[i] ?? 222 + i * 24) + p2Off.dy
     }));
   };
 
   const getP3OptionsCoords = (itemNum: number) => {
+    const p3Off = blockOffsetsRef.current?.p3 || ZERO_GRID_OFFSET;
     const learnedP3 = template?.learnedConfig?.p3Coords;
     if (learnedP3 && learnedP3[itemNum - 1]) {
-      return learnedP3[itemNum - 1].options;
+      return learnedP3[itemNum - 1].options.map(o => ({
+        opt: o.opt,
+        x: o.x + p3Off.dx,
+        y: o.y + p3Off.dy
+      }));
     }
     const rawY = 345 + (itemNum - 1) * 26;
     return ['A', 'B', 'C', 'D'].map((opt, i) => ({
       opt,
-      x: DEFAULT_P3_XS[i],
-      y: rawY
+      x: DEFAULT_P3_XS[i] + p3Off.dx,
+      y: rawY + p3Off.dy
     }));
   };
 
   const getP4OptionsCoords = (itemNum: number) => {
+    const p4Off = blockOffsetsRef.current?.p4 || ZERO_GRID_OFFSET;
     const learnedP4 = template?.learnedConfig?.p4BubbleCoords;
     if (learnedP4 && learnedP4[itemNum - 1]) {
-      return learnedP4[itemNum - 1].options;
+      return learnedP4[itemNum - 1].options.map(o => ({
+        opt: o.opt,
+        x: o.x + p4Off.dx,
+        y: o.y + p4Off.dy
+      }));
     }
     return null;
   };
 
-  // Load saved sheet image once
+  // Load saved sheet image once and compute uniform section/block offsets from its top 1000x500 sheet region
   useEffect(() => {
     if (!hasValidBaseImage || !record.annotatedImgData) {
       baseImageRef.current = null;
+      blockOffsetsRef.current = null;
       setImageReady(false);
       return;
     }
     const img = new Image();
     img.onload = () => {
       baseImageRef.current = img;
+      try {
+        const scratch = document.createElement('canvas');
+        scratch.width = 1000;
+        scratch.height = 500;
+        const sCtx = scratch.getContext('2d');
+        if (sCtx) {
+          sCtx.fillStyle = '#ffffff';
+          sCtx.fillRect(0, 0, 1000, 500);
+          const natW = img.naturalWidth || 1000;
+          const natH = img.naturalHeight || 500;
+          const srcSheetH = natH > 515 ? Math.round(natH * (500 / ANNOTATED_CANVAS_H)) : natH;
+          sCtx.drawImage(img, 0, 0, natW, srcSheetH, 0, 0, 1000, 500);
+          blockOffsetsRef.current = computeSheetBlockOffsets(scratch, template);
+        }
+      } catch {
+        blockOffsetsRef.current = null;
+      }
       setImageReady(true);
     };
     img.onerror = () => {
       baseImageRef.current = null;
+      blockOffsetsRef.current = null;
       setImageReady(false);
     };
     img.src = record.annotatedImgData;
-  }, [record.id, record.annotatedImgData, hasValidBaseImage]);
+  }, [record.id, record.annotatedImgData, hasValidBaseImage, template]);
 
   // Draw updated preview onto canvas whenever edits change
   const renderPreviewToCanvas = (canvas: HTMLCanvasElement) => {
     const img = baseImageRef.current;
     if (!img) return;
-    const w = img.naturalWidth || 1000;
-    const h = img.naturalHeight || 500;
+    const w = 1000;
+    const h = ANNOTATED_CANVAS_H;
     if (canvas.width !== w || canvas.height !== h) {
       canvas.width = w;
       canvas.height = h;
@@ -284,8 +342,10 @@ export const RegradeRecordModal: React.FC<RegradeRecordModalProps> = ({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    ctx.clearRect(0, 0, w, h);
-    ctx.drawImage(img, 0, 0, w, h);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, w, h);
+    const drawH = (img.naturalHeight || 500) > 515 ? ANNOTATED_CANVAS_H : 500;
+    ctx.drawImage(img, 0, 0, w, drawH);
 
     // Paint clean overlays on modified questions so teacher clearly sees adjusted choices
     p1Results.forEach(item => {
@@ -303,23 +363,23 @@ export const RegradeRecordModal: React.FC<RegradeRecordModalProps> = ({
 
       if (item.isCorrect && chosenPt) {
         ctx.strokeStyle = '#16a34a';
-        ctx.lineWidth = 3;
+        ctx.lineWidth = 2.8;
         ctx.beginPath();
-        ctx.arc(chosenPt.x, chosenPt.y, 9, 0, Math.PI * 2);
+        ctx.arc(chosenPt.x, chosenPt.y, 8.5, 0, Math.PI * 2);
         ctx.stroke();
       } else {
         if (chosenPt) {
           ctx.strokeStyle = '#dc2626';
-          ctx.lineWidth = 3;
+          ctx.lineWidth = 2.8;
           ctx.beginPath();
-          ctx.arc(chosenPt.x, chosenPt.y, 9, 0, Math.PI * 2);
+          ctx.arc(chosenPt.x, chosenPt.y, 8.5, 0, Math.PI * 2);
           ctx.stroke();
         }
         if (correctPt) {
           ctx.strokeStyle = '#eab308';
-          ctx.lineWidth = 2.5;
+          ctx.lineWidth = 2.2;
           ctx.beginPath();
-          ctx.arc(correctPt.x, correctPt.y, 8, 0, Math.PI * 2);
+          ctx.arc(correctPt.x, correctPt.y, 7.8, 0, Math.PI * 2);
           ctx.stroke();
         }
       }
@@ -449,15 +509,13 @@ export const RegradeRecordModal: React.FC<RegradeRecordModalProps> = ({
       ]
         .filter(Boolean)
         .join(' | ');
-      const bannerText = `[ĐÃ PHÚC KHẢO] SBD: ${studentId.trim() || '------'} | Mã: ${examCode} | ${partSummaryText} | Tổng: ${totalScore.toFixed(2)}đ`;
-      ctx.save();
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(20, 13, 646, 22);
-      ctx.font = 'bold 11px Inter, Arial, sans-serif';
-      ctx.fillStyle = '#312e81';
-      ctx.textAlign = 'left';
-      ctx.fillText(bannerText, 24, 29, 638);
-      ctx.restore();
+      const sbdSegment = studentId.trim() ? `SBD: ${studentId.trim()} | ` : '';
+      const bannerText = `[ĐÃ PHÚC KHẢO] ${sbdSegment}Mã: ${examCode} | ${partSummaryText} | Tổng: ${totalScore.toFixed(2)}đ`;
+      drawOmrBottomSummaryBanner(ctx, {
+        text: bannerText,
+        color: '#312e81',
+        template
+      });
 
       // Refresh OMR score at [875, 468] with solid opaque white clear-box (never touches top-right ĐIỂM box or overlaps old score)
       drawOmrScoreBadgeAtAnchor(ctx, {

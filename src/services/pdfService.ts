@@ -151,20 +151,26 @@ export async function extractPagesFromPdf(
       try {
         const rawViewport = page.getViewport({ scale: 1.0 });
 
-        // Target a width of around 1200px - 1400px for optimal OMR bubble & marker detection
-        const targetWidth = 1400;
-        const safeScale = Math.min(2.0, Math.max(1.0, targetWidth / Math.max(rawViewport.width, 1.0)));
+        // Target ~1600px width so even OMR headers occupying top 30% of an A4 page keep crisp corner markers & bubbles
+        const targetWidth = 1600;
+        const safeScale = Math.min(2.4, Math.max(1.0, targetWidth / Math.max(rawViewport.width, 1.0)));
         const viewport = page.getViewport({ scale: safeScale });
 
         canvas.width = Math.floor(viewport.width);
         canvas.height = Math.floor(viewport.height);
+
+        // Paint opaque white background first so transparent PDFs never turn black in JPEG
+        ctx.save();
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.restore();
 
         await page.render({
           canvasContext: ctx,
           viewport: viewport
         }).promise;
 
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.68);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
 
         pages.push({
           name: `${baseName}_Trang_${pageNum}`,

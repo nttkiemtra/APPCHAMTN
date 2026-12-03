@@ -9,7 +9,9 @@ import {
   P3ResultItem,
   P4ResultItem,
   CameraSensitivityConfig,
-  SessionScoringConfig
+  SessionScoringConfig,
+  SheetBlockOffsets,
+  SheetGridOffset
 } from '../types';
 
 export const CAMERA_SENSITIVITY_STORAGE_KEY = 'omr_camera_sensitivity';
@@ -840,6 +842,7 @@ let markerScratchCanvas: HTMLCanvasElement | null = null;
 let markerScratchCtx: CanvasRenderingContext2D | null = null;
 let markerGrayBuffer: Uint8Array | null = null;
 let markerBinaryBuffer: Uint8Array | null = null;
+let markerErodedBuffer: Uint8Array | null = null;
 let markerVisitedBuffer: Uint8Array | null = null;
 let markerBufferSize = 0;
 const markerHistBuffer = new Uint32Array(64);
@@ -856,17 +859,34 @@ export function isSessionTemplateConfigured(
   return session.answerKeyConfigured === true;
 }
 
-export function find4CornerMarkers(
-  ctx: CanvasRenderingContext2D,
-  width: number,
-  height: number,
-  customCornerThreshold?: number
-): [Point, Point, Point, Point] | null {
-  if (width <= 0 || height <= 0) return null;
+interface QuadDetectOptions {
+  targetSw?: number;
+  customCornerThreshold?: number;
+  thresholdFactor?: number;
+  erode1px?: boolean;
+  maxCandidates?: number;
+  allowRotated90?: boolean;
+  roi?: { x: number; y: number; w: number; h: number };
+}
 
-  const sw = 520;
-  const scale = sw / width;
-  const sh = Math.max(40, Math.floor(height * scale));
+function detectQuadInCanvas(
+  srcCanvas: HTMLCanvasElement,
+  opts: QuadDetectOptions = {}
+): [Point, Point, Point, Point] | null {
+  const fullW = srcCanvas.width;
+  const fullH = srcCanvas.height;
+  if (fullW <= 0 || fullH <= 0) return null;
+
+  const roiX = Math.max(0, Math.floor(opts.roi?.x ?? 0));
+  const roiY = Math.max(0, Math.floor(opts.roi?.y ?? 0));
+  const roiW = Math.min(fullW - roiX, Math.floor(opts.roi?.w ?? fullW));
+  const roiH = Math.min(fullH - roiY, Math.floor(opts.roi?.h ?? fullH));
+  if (roiW < 40 || roiH < 40) return null;
+
+  const targetSw = opts.targetSw ?? 520;
+  const sw = Math.min(roiW, targetSw);
+  const scale = sw / roiW;
+  const sh = Math.max(40, Math.floor(roiH * scale));
 
   if (!markerScratchCanvas) {
     markerScratchCanvas = document.createElement('canvas');
@@ -879,7 +899,7 @@ export function find4CornerMarkers(
     markerScratchCanvas.height = sh;
   }
 
-  markerScratchCtx.drawImage(ctx.canvas, 0, 0, sw, sh);
+  markerScratchCtx.drawImage(srcCanvas, roiX, roiY, roiW, roiH, 0, 0, sw, sh);
 
   const imgData = markerScratchCtx.getImageData(0, 0, sw, sh);
   const data = imgData.data;
@@ -889,10 +909,12 @@ export function find4CornerMarkers(
     markerBufferSize < neededSize ||
     !markerGrayBuffer ||
     !markerBinaryBuffer ||
+    !markerErodedBuffer ||
     !markerVisitedBuffer
   ) {
     markerGrayBuffer = new Uint8Array(neededSize);
     markerBinaryBuffer = new Uint8Array(neededSize);
+    markerErodedBuffer = new Uint8Array(neededSize);
     markerVisitedBuffer = new Uint8Array(neededSize);
     markerBufferSize = neededSize;
   } else {
@@ -900,7 +922,7 @@ export function find4CornerMarkers(
   }
 
   const grayBuf = markerGrayBuffer;
-  const binary = markerBinaryBuffer;
+  const rawBinary = markerBinaryBuffer;
   const visited = markerVisitedBuffer;
 
   // Fast 64-bin luminance histogram to estimate paper background brightness
@@ -928,21 +950,49 @@ export function find4CornerMarkers(
     }
   }
 
-  const baseThresh = customCornerThreshold ?? getSavedCameraSensitivity().cornerThreshold ?? 110;
-  // Blend user sensitivity with lighting-adaptive threshold so warm/dim indoor paper still separates crisp black squares
+  const baseThresh = opts.customCornerThreshold ?? getSavedCameraSensitivity().cornerThreshold ?? 110;
+  const baseAdaptive = Math.min(Math.max(paperLuma * 0.62, 68), Math.max(baseThresh, paperLuma * 0.56));
   const threshold = Math.round(
-    Math.min(Math.max(paperLuma * 0.62, 68), Math.max(baseThresh, paperLuma * 0.56))
+    Math.min(205, Math.max(45, baseAdaptive * (opts.thresholdFactor ?? 1.0)))
   );
 
   for (let i = 0; i < neededSize; i++) {
-    binary[i] = grayBuf[i] < threshold ? 1 : 0;
+    rawBinary[i] = grayBuf[i] < threshold ? 1 : 0;
   }
 
-  const candidates: Point[] = [];
-  const haloThresh = Math.min(240, threshold + 24);
+  // Optional 1px 4-neighbor erosion: cleanly disconnects corner squares touching 1-2px outer OMR box borders
+  let binary = rawBinary;
+  if (opts.erode1px) {
+    const eroded = markerErodedBuffer;
+    eroded.fill(0);
+    for (let y = 1; y < sh - 1; y++) {
+      const rowOff = y * sw;
+      for (let x = 1; x < sw - 1; x++) {
+        const p = rowOff + x;
+        if (
+          rawBinary[p] &&
+          rawBinary[p - 1] &&
+          rawBinary[p + 1] &&
+          rawBinary[p - sw] &&
+          rawBinary[p + sw]
+        ) {
+          eroded[p] = 1;
+        }
+      }
+    }
+    binary = eroded;
+  }
 
-  for (let y = 3; y < sh - 3; y += 2) {
-    for (let x = 3; x < sw - 3; x += 2) {
+  const areaScaleSq = (sw / 520) * (sw / 520);
+  const minArea = opts.erode1px ? Math.max(6, Math.round(8 * areaScaleSq)) : Math.max(9, Math.round(10 * areaScaleSq));
+  const maxArea = Math.round(1150 * areaScaleSq);
+  const floodCap = Math.round(2000 * areaScaleSq);
+
+  const candidates: Point[] = [];
+  const haloThresh = Math.min(240, threshold + 22);
+
+  for (let y = 2; y < sh - 2; y += 2) {
+    for (let x = 2; x < sw - 2; x += 2) {
       const p = y * sw + x;
       if (binary[p] === 1 && visited[p] === 0) {
         let minX = x,
@@ -953,7 +1003,7 @@ export function find4CornerMarkers(
         const queue = [p];
         visited[p] = 1;
 
-        while (queue.length > 0 && area < 1800) {
+        while (queue.length > 0 && area < floodCap) {
           const curr = queue.pop()!;
           const cy = Math.floor(curr / sw);
           const cx = curr % sw;
@@ -989,12 +1039,11 @@ export function find4CornerMarkers(
         const bw = maxX - minX + 1;
         const bh = maxY - minY + 1;
         const boxRatio = bw / bh;
-        // Accept compact square-ish dark regions (12px..1100px at sw=520)
-        if (boxRatio > 0.55 && boxRatio < 1.8 && area >= 10 && area <= 1100) {
+        if (boxRatio > 0.5 && boxRatio < 2.0 && area >= minArea && area <= maxArea) {
           const solidity = area / (bw * bh);
-          if (solidity > 0.58) {
-            // Check white paper halo surrounding the candidate square
-            const pad = Math.max(2, Math.round(Math.max(bw, bh) * 0.45));
+          if (solidity > 0.55) {
+            // Check white paper halo surrounding the candidate square (tighter pad so nearby thin borders don't fail it)
+            const pad = Math.max(2, Math.round(Math.max(bw, bh) * 0.36) + (opts.erode1px ? 1 : 0));
             const lx = Math.max(0, minX - pad);
             const rx = Math.min(sw - 1, maxX + pad);
             const ty = Math.max(0, minY - pad);
@@ -1013,13 +1062,12 @@ export function find4CornerMarkers(
             if (grayBuf[by * sw + rx] > haloThresh) whiteCount++;
 
             const haloScore = whiteCount / 8.0;
-            // Require at least half of surrounding ring to be lighter than paper ink
-            if (whiteCount >= 4) {
+            if (whiteCount >= 3) {
               candidates.push({
-                x: (minX + maxX) / 2.0 / scale,
-                y: (minY + maxY) / 2.0 / scale,
-                area,
-                haloScore
+                x: roiX + (minX + maxX) / 2.0 / scale,
+                y: roiY + (minY + maxY) / 2.0 / scale,
+                area: area / areaScaleSq, // normalize area to sw=520 equivalent
+                haloScore: haloScore * solidity * (1 - Math.min(0.45, Math.abs(1 - boxRatio) * 0.45))
               });
             }
           }
@@ -1030,20 +1078,22 @@ export function find4CornerMarkers(
 
   if (candidates.length < 4) return null;
 
-  // Keep top 28 candidates weighted by marker size & clean white paper halo
-  if (candidates.length > 28) {
+  const maxCandidates = opts.maxCandidates ?? 36;
+  // Cap area influence at 260 so gigantic photocopy edge smudges never crowd out true corner squares
+  if (candidates.length > maxCandidates) {
     candidates.sort(
       (a, b) =>
-        (b.area || 0) * (0.6 + (b.haloScore || 0)) -
-        (a.area || 0) * (0.6 + (a.haloScore || 0))
+        Math.min(260, b.area || 0) * (0.55 + (b.haloScore || 0)) -
+        Math.min(260, a.area || 0) * (0.55 + (a.haloScore || 0))
     );
-    candidates.length = 28;
+    candidates.length = maxCandidates;
   }
 
   let bestQuad: [Point, Point, Point, Point] | null = null;
   let bestScore = -1e9;
   const n = candidates.length;
   const interiorThresh = Math.min(235, threshold + 15);
+  const allowRotated90 = opts.allowRotated90 ?? false;
 
   for (let i = 0; i < n; i++) {
     const tl = candidates[i];
@@ -1051,10 +1101,11 @@ export function find4CornerMarkers(
       if (i === j) continue;
       const tr = candidates[j];
       const dxTop = tr.x - tl.x;
-      if (dxTop <= width * 0.24) continue;
+      const minDxTop = allowRotated90 ? roiW * 0.12 : roiW * 0.24;
+      if (dxTop <= minDxTop) continue;
       const dyTop = tr.y - tl.y;
       const distTop = Math.hypot(dxTop, dyTop);
-      if (distTop < width * 0.28) continue;
+      if (distTop < (allowRotated90 ? roiW * 0.14 : roiW * 0.28)) continue;
       if (Math.abs(dyTop) > distTop * 0.36) continue;
 
       for (let k = 0; k < n; k++) {
@@ -1062,14 +1113,19 @@ export function find4CornerMarkers(
         const bl = candidates[k];
         const dxLeft = bl.x - tl.x;
         const dyLeft = bl.y - tl.y;
-        // Portrait-safe check: compare sheet height to sheet width via aspect ratio, NOT tall video height
-        if (dyLeft <= width * 0.1) continue;
+        if (dyLeft <= roiW * 0.09) continue;
         const distLeft = Math.hypot(dxLeft, dyLeft);
-        if (distLeft < width * 0.12) continue;
+        if (distLeft < roiW * 0.11) continue;
         if (Math.abs(dxLeft) > distLeft * 0.36) continue;
 
         const ratio = distTop / distLeft;
-        if (ratio < 1.5 || ratio > 2.65) continue;
+        const isHorizontalOmr = ratio >= 1.38 && ratio <= 3.05 && distTop >= roiW * 0.26;
+        const isVerticalOmr =
+          allowRotated90 &&
+          ratio >= 0.33 &&
+          ratio <= 0.73 &&
+          distLeft >= Math.min(roiW, roiH) * 0.34;
+        if (!isHorizontalOmr && !isVerticalOmr) continue;
 
         // Corner at TL must be close to 90 degrees
         const cosAngle = (dxTop * dxLeft + dyTop * dyLeft) / (distTop * distLeft);
@@ -1077,7 +1133,7 @@ export function find4CornerMarkers(
 
         const expBrX = tr.x + dxLeft;
         const expBrY = tr.y + dyLeft;
-        const maxErr = distTop * 0.14;
+        const maxErr = Math.max(distTop, distLeft) * 0.14;
 
         for (let m = 0; m < n; m++) {
           if (m === i || m === j || m === k) continue;
@@ -1092,7 +1148,6 @@ export function find4CornerMarkers(
           if (distBot < distTop * 0.8 || distBot > distTop * 1.25) continue;
           if (distRight < distLeft * 0.8 || distRight > distLeft * 1.25) continue;
 
-          // All 4 printed corner squares must have comparable areas (prevents mixing outer squares with tiny anchors)
           const a0 = tl.area || 1;
           const a1 = tr.area || 1;
           const a2 = bl.area || 1;
@@ -1102,7 +1157,7 @@ export function find4CornerMarkers(
           const areaSim = minA / maxA;
           if (areaSim < 0.25) continue;
 
-          // Verify interior of candidate quad is predominantly bright paper (rejects dark desk/floor quads)
+          // Verify interior of candidate quad is predominantly bright paper
           let whiteInterior = 0;
           for (let v = 0.25; v <= 0.76; v += 0.25) {
             for (let u = 0.25; u <= 0.76; u += 0.25) {
@@ -1116,8 +1171,8 @@ export function find4CornerMarkers(
                 u * (1 - v) * tr.y +
                 u * v * br.y +
                 (1 - u) * v * bl.y;
-              const sx = Math.max(0, Math.min(sw - 1, Math.round(px * scale)));
-              const sy = Math.max(0, Math.min(sh - 1, Math.round(py * scale)));
+              const sx = Math.max(0, Math.min(sw - 1, Math.round((px - roiX) * scale)));
+              const sy = Math.max(0, Math.min(sh - 1, Math.round((py - roiY) * scale)));
               if (grayBuf[sy * sw + sx] > interiorThresh) {
                 whiteInterior++;
               }
@@ -1125,29 +1180,31 @@ export function find4CornerMarkers(
           }
           if (whiteInterior < 5) continue;
 
-          const avgArea = (a0 + a1 + a2 + a3) * 0.25;
+          const effectiveRatio = isVerticalOmr ? 1 / ratio : ratio;
+          const avgArea = Math.min(260, (a0 + a1 + a2 + a3) * 0.25);
           const avgHalo =
             ((tl.haloScore || 0.5) +
               (tr.haloScore || 0.5) +
               (bl.haloScore || 0.5) +
               (br.haloScore || 0.5)) *
             0.25;
-          const aspectScore = Math.max(0, 1 - Math.abs(ratio - 2.0) / 0.65);
-          const geomScore = (distTop * distLeft) / (width * height);
+          const aspectScore = Math.max(0, 1 - Math.abs(effectiveRatio - 2.0) / 0.85);
+          const geomScore = (distTop * distLeft) / (roiW * roiH);
 
-          const normDiff = diff / Math.max(1, distTop);
+          const normDiff = diff / Math.max(1, Math.max(distTop, distLeft));
           const score =
-            avgArea * 2.5 +
-            geomScore * 160 +
-            aspectScore * 85 +
-            areaSim * 50 +
-            avgHalo * 45 +
+            avgArea * 2.2 +
+            geomScore * 150 +
+            aspectScore * 95 +
+            areaSim * 55 +
+            avgHalo * 55 +
             whiteInterior * 8 -
             normDiff * 360;
 
           if (score > bestScore) {
             bestScore = score;
-            bestQuad = [tl, tr, br, bl];
+            // If the PDF page was scanned 90°/270° sideways (tall 1:2 quad), reorder corners 90° so long edge maps to 1000px width
+            bestQuad = isVerticalOmr ? [bl, tl, tr, br] : [tl, tr, br, bl];
           }
         }
       }
@@ -1155,6 +1212,21 @@ export function find4CornerMarkers(
   }
 
   return bestQuad;
+}
+
+export function find4CornerMarkers(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  customCornerThreshold?: number
+): [Point, Point, Point, Point] | null {
+  if (width <= 0 || height <= 0) return null;
+  return detectQuadInCanvas(ctx.canvas, {
+    targetSw: 520,
+    customCornerThreshold,
+    maxCandidates: 32,
+    allowRotated90: false
+  });
 }
 
 /**
@@ -1354,71 +1426,370 @@ export function flipCanvasHorizontal(canvas: HTMLCanvasElement) {
   ctx.restore();
 }
 
-export function autoCorrectOrientation(canvas: HTMLCanvasElement): boolean {
-  const w = canvas.width, h = canvas.height;
-  if (w !== 1000 || h !== 500) return false;
-  const ctx = canvas.getContext('2d')!;
-  let data = ctx.getImageData(0, 0, w, h).data;
-  let actionTaken = false;
+const ORIENT_RING_DIRS: [number, number][] = [
+  [1, 0],
+  [0.707, 0.707],
+  [0, 1],
+  [-0.707, 0.707],
+  [-1, 0],
+  [-0.707, -0.707],
+  [0, -1],
+  [0.707, -0.707]
+];
 
-  let darkInDiemBox = 0;
-  for (let y = 50; y < 150; y++) {
-    for (let x = 700; x < 850; x++) {
-      const idx = (y * w + x) * 4;
-      const gray = 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
-      if (gray < 140) darkInDiemBox++;
-    }
-  }
-  let topDark = 0, bottomDark = 0;
-  for (let y = 30; y < 200; y++) {
-    for (let x = 100; x < 900; x += 4) {
-      const idx = (y * w + x) * 4;
-      const gray = 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
-      if (gray < 140) topDark++;
-    }
-  }
-  for (let y = 280; y < 470; y++) {
-    for (let x = 100; x < 900; x += 4) {
-      const idx = (y * w + x) * 4;
-      const gray = 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
-      if (gray < 140) bottomDark++;
+function extractCanonicalGrayscale(canvas: HTMLCanvasElement): { gray: Uint8Array; inkDiff: number } | null {
+  const w = canvas.width;
+  const h = canvas.height;
+  if (w !== 1000 || h !== 500) return null;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return null;
+  const data = ctx.getImageData(0, 0, w, h).data;
+  const gray = new Uint8Array(w * h);
+  const hist = new Uint32Array(64);
+  let histCount = 0;
+
+  for (let i = 0; i < w * h; i++) {
+    const idx = i * 4;
+    const g = (77 * data[idx] + 150 * data[idx + 1] + 29 * data[idx + 2]) >> 8;
+    gray[i] = g;
+    if ((i & 7) === 0) {
+      hist[g >> 2]++;
+      histCount++;
     }
   }
 
-  if (darkInDiemBox > 1800 || topDark > bottomDark * 1.15) {
+  let acc = 0;
+  let paperLuma = 230;
+  const rank = Math.floor(histCount * 0.8);
+  for (let b = 0; b < 64; b++) {
+    acc += hist[b];
+    if (acc >= rank) {
+      paperLuma = b * 4 + 2;
+      break;
+    }
+  }
+  const inkDiff = Math.max(20, Math.min(52, Math.round(paperLuma * 0.16)));
+  return { gray, inkDiff };
+}
+
+function hasPrintedBubbleAt(
+  gray: Uint8Array,
+  w: number,
+  h: number,
+  cx: number,
+  cy: number,
+  inkDiff: number
+): boolean {
+  if (cx < 12 || cx >= w - 12 || cy < 12 || cy >= h - 12) return false;
+  // Estimate local paper background in 21x21 patch around (cx, cy)
+  let localMax = 0;
+  for (let dy = -10; dy <= 10; dy += 5) {
+    const row = (cy + dy) * w;
+    for (let dx = -10; dx <= 10; dx += 5) {
+      const g = gray[row + cx + dx];
+      if (g > localMax) localMax = g;
+    }
+  }
+  if (localMax < 90) return false;
+  const darkCut = localMax - inkDiff;
+
+  // Check 8 angular sectors around the circle radius (r=5..9 tolerates slight warp offset)
+  let sectorHits = 0;
+  for (let d = 0; d < 8; d++) {
+    const [ux, uy] = ORIENT_RING_DIRS[d];
+    let hit = false;
+    for (let r = 5; r <= 9; r += 2) {
+      const px = Math.round(cx + ux * r);
+      const py = Math.round(cy + uy * r);
+      if (gray[py * w + px] < darkCut) {
+        hit = true;
+        break;
+      }
+    }
+    if (hit) sectorHits++;
+  }
+  return sectorHits >= 5;
+}
+
+function computeOrientationStructuralScore(
+  gray: Uint8Array,
+  inkDiff: number,
+  mode: '0' | '180' | 'flipX',
+  template?: ExamTemplate | null
+): { total: number; gridHits90: number; p1Hits: number } {
+  const w = 1000;
+  const h = 500;
+  const mapPt = (x: number, y: number): [number, number] => {
+    if (mode === '180') return [w - 1 - x, h - 1 - y];
+    if (mode === 'flipX') return [w - 1 - x, y];
+    return [x, y];
+  };
+
+  const examCols = template?.learnedConfig?.examCodeCols || [62, 86, 109];
+  const sbdCols = template?.learnedConfig?.sbdCols || [185, 209, 231, 255, 278, 301];
+  const digitYs = template?.learnedConfig?.examCodeYs || HTM_DIGIT_YS;
+  const allDigitCols = [...examCols, ...sbdCols];
+
+  // 1. Check 90 printed bubbles of MÃ ĐỀ (3x10) + SBD (6x10) — present on EVERY sheet regardless of question count!
+  let gridHits90 = 0;
+  for (let ci = 0; ci < allDigitCols.length; ci++) {
+    const cx = allDigitCols[ci];
+    for (let ri = 0; ri < digitYs.length; ri++) {
+      const [tx, ty] = mapPt(cx, digitYs[ri]);
+      if (hasPrintedBubbleAt(gray, w, h, tx, ty, inkDiff)) {
+        gridHits90++;
+      }
+    }
+  }
+
+  // 2. Check top-right ĐIỂM box area (exact 180-deg twin of rows 5..9 of MÃ ĐỀ + SBD!)
+  // On a right-side-up sheet, this area is empty white space (even with handwritten score, hits are tiny).
+  // On an upside-down sheet, 45 printed circles sit right here!
+  let diemBoxBubbleHits = 0;
+  for (let ci = 0; ci < allDigitCols.length; ci++) {
+    const cx = w - 1 - allDigitCols[ci];
+    for (let ri = 5; ri < digitYs.length; ri++) {
+      const cy = h - 1 - digitYs[ri];
+      const [tx, ty] = mapPt(cx, cy);
+      if (hasPrintedBubbleAt(gray, w, h, tx, ty, inkDiff)) {
+        diemBoxBubbleHits++;
+      }
+    }
+  }
+
+  // 3. Check first 8 questions of Part I (32 bubbles) — present on all standard templates (8TN, 12TN, 24TN)
+  let p1Hits = 0;
+  const p1Coords = template?.learnedConfig?.p1Coords;
+  if (p1Coords && p1Coords.length > 0) {
+    const checkN = Math.min(8, p1Coords.length);
+    for (let q = 0; q < checkN; q++) {
+      for (const opt of p1Coords[q].options) {
+        const [tx, ty] = mapPt(opt.x, opt.y);
+        if (hasPrintedBubbleAt(gray, w, h, tx, ty, inkDiff)) p1Hits++;
+      }
+    }
+  } else {
+    for (let r = 0; r < 8; r++) {
+      for (let c = 0; c < 4; c++) {
+        const [tx, ty] = mapPt(HTM_P1_XS[c], HTM_ROWS_12[r]);
+        if (hasPrintedBubbleAt(gray, w, h, tx, ty, inkDiff)) p1Hits++;
+      }
+    }
+  }
+
+  // 4. Edge-density tiebreaker: bottom-left (MÃ ĐỀ + SBD grid) vs top-right (empty ĐIỂM box)
+  let blEdges = 0;
+  let blTotal = 0;
+  for (let y = 236; y <= 468; y += 4) {
+    for (let x = 50; x <= 316; x += 4) {
+      const [tx, ty] = mapPt(x, y);
+      if (tx >= 2 && tx < w - 2 && ty >= 2 && ty < h - 2) {
+        const idx = ty * w + tx;
+        if (
+          Math.abs(gray[idx + 2] - gray[idx - 2]) > inkDiff ||
+          Math.abs(gray[idx + 2 * w] - gray[idx - 2 * w]) > inkDiff
+        ) {
+          blEdges++;
+        }
+        blTotal++;
+      }
+    }
+  }
+
+  let trEdges = 0;
+  let trTotal = 0;
+  for (let y = 34; y <= 138; y += 4) {
+    for (let x = 686; x <= 948; x += 4) {
+      const [tx, ty] = mapPt(x, y);
+      if (tx >= 2 && tx < w - 2 && ty >= 2 && ty < h - 2) {
+        const idx = ty * w + tx;
+        if (
+          Math.abs(gray[idx + 2] - gray[idx - 2]) > inkDiff ||
+          Math.abs(gray[idx + 2 * w] - gray[idx - 2 * w]) > inkDiff
+        ) {
+          trEdges++;
+        }
+        trTotal++;
+      }
+    }
+  }
+
+  const blDensity = blTotal > 0 ? blEdges / blTotal : 0;
+  const trDensity = trTotal > 0 ? trEdges / trTotal : 0;
+  const edgeBonus = Math.max(-30, Math.min(30, (blDensity - trDensity) * 140));
+
+  const total = gridHits90 * 2.0 + p1Hits * 1.2 - diemBoxBubbleHits * 1.6 + edgeBonus;
+  return { total, gridHits90, p1Hits };
+}
+
+/**
+ * Evaluates how well a canonical 1000x500 canvas matches the printed OMR bubble grid
+ * in its current orientation (high score >= ~115 confirms valid warp & upright orientation).
+ */
+export function evaluateCanonicalSheetScore(
+  canvas: HTMLCanvasElement,
+  template?: ExamTemplate | null
+): number {
+  const info = extractCanonicalGrayscale(canvas);
+  if (!info) return -999;
+  return computeOrientationStructuralScore(info.gray, info.inkDiff, '0', template).total;
+}
+
+/**
+ * Template-invariant orientation auto-correction on a canonical 1000x500 OMR sheet.
+ * Uses the 90-bubble MÃ ĐỀ + SBD grid landmark vs the empty top-right ĐIỂM box so sparse
+ * templates (like 8TN - 1ĐS - 1GN) are NEVER falsely flipped 180°, while genuinely upside-down
+ * scanned PDF pages are reliably rotated right-side up.
+ */
+export function autoCorrectOrientation(
+  canvas: HTMLCanvasElement,
+  template?: ExamTemplate | null,
+  allowHorizontalFlip: boolean = false
+): boolean {
+  const info = extractCanonicalGrayscale(canvas);
+  if (!info) return false;
+
+  const s0 = computeOrientationStructuralScore(info.gray, info.inkDiff, '0', template);
+  const s180 = computeOrientationStructuralScore(info.gray, info.inkDiff, '180', template);
+
+  if (allowHorizontalFlip) {
+    const sFlipX = computeOrientationStructuralScore(info.gray, info.inkDiff, 'flipX', template);
+    const bestUpright = Math.max(s0.total, s180.total);
+    // Only apply horizontal mirror if it overwhelmingly beats BOTH 0° and 180° (e.g., mirrored selfie webcam)
+    if (sFlipX.total > bestUpright + 55 && sFlipX.gridHits90 >= 52) {
+      flipCanvasHorizontal(canvas);
+      return true;
+    }
+  }
+
+  // Rotate 180° only when upside-down score decisively beats upright score
+  if (s180.total > s0.total + 20) {
     rotateCanvas180(canvas);
-    actionTaken = true;
+    return true;
   }
 
-  data = ctx.getImageData(0, 0, w, h).data;
-  let rtDark = 0, ltDark = 0, lbDark = 0, rbDark = 0;
-  for (let y = 50; y < 160; y++) {
-    for (let x = 700; x < 900; x += 2) {
-      const idx = (y * w + x) * 4;
-      if (0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2] < 140) rtDark++;
+  return false;
+}
+
+/**
+ * Multi-pass robust 4-corner marker detection & canonical 1000x500 sheet extraction
+ * for uploaded PDF pages and still photos (including full A4 exam sheets where the OMR
+ * header occupies only the top/bottom ~30-45%, markers touching 1px borders, or 90°/180°/270° scans).
+ */
+export function extractCanonicalSheetRobust(
+  srcCanvas: HTMLCanvasElement,
+  options: {
+    template?: ExamTemplate | null;
+    customCornerThreshold?: number;
+    hintQuad?: [Point, Point, Point, Point] | null;
+    requireQuad?: boolean;
+    allowHorizontalFlip?: boolean;
+  } = {}
+): { warpedCanvas: HTMLCanvasElement; quad: [Point, Point, Point, Point] | null; confidence: number } | null {
+  const {
+    template = null,
+    customCornerThreshold,
+    hintQuad = null,
+    requireQuad = false,
+    allowHorizontalFlip = false
+  } = options;
+  const srcW = srcCanvas.width;
+  const srcH = srcCanvas.height;
+  if (srcW <= 0 || srcH <= 0) return null;
+
+  type ExtractedCandidate = {
+    warpedCanvas: HTMLCanvasElement;
+    quad: [Point, Point, Point, Point] | null;
+    confidence: number;
+  };
+
+  const evaluateCandidate = (quad: [Point, Point, Point, Point]): ExtractedCandidate => {
+    const warped = warpToCanonicalCanvas(srcCanvas, quad, 1000, 500);
+    autoCorrectOrientation(warped, template, allowHorizontalFlip);
+    const confidence = evaluateCanonicalSheetScore(warped, template);
+    return { warpedCanvas: warped, quad, confidence };
+  };
+
+  const bestState: { current: ExtractedCandidate | null } = { current: null };
+  const consider = (quad: [Point, Point, Point, Point] | null): boolean => {
+    if (!quad) return false;
+    const res = evaluateCandidate(quad);
+    if (!bestState.current || res.confidence > bestState.current.confidence) {
+      bestState.current = res;
     }
-    for (let x = 100; x < 300; x += 2) {
-      const idx = (y * w + x) * 4;
-      if (0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2] < 140) ltDark++;
-    }
+    return res.confidence >= 120;
+  };
+
+  // Pass 1: Fast standard detection (or confirmed live-camera hint quad)
+  const fastQuad =
+    detectQuadInCanvas(srcCanvas, {
+      targetSw: 520,
+      customCornerThreshold,
+      maxCandidates: 36,
+      allowRotated90: true
+    }) || hintQuad;
+
+  if (consider(fastQuad)) {
+    return bestState.current;
   }
-  for (let y = 260; y < 480; y++) {
-    for (let x = 150; x < 350; x += 2) {
-      const idx = (y * w + x) * 4;
-      if (0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2] < 140) lbDark++;
-    }
-    for (let x = 650; x < 850; x += 2) {
-      const idx = (y * w + x) * 4;
-      if (0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2] < 140) rbDark++;
+
+  // If caller strictly requires an immediate live-camera quad (no heavy recovery needed)
+  if (requireQuad && hintQuad) {
+    return bestState.current;
+  }
+
+  // Pass 2: High-resolution + 1px erosion & multi-threshold passes (detaches markers touching thin 1px OMR borders)
+  const recoveryConfigs: QuadDetectOptions[] = [
+    { targetSw: 820, customCornerThreshold, erode1px: true, thresholdFactor: 1.0, maxCandidates: 60, allowRotated90: true },
+    { targetSw: 820, customCornerThreshold, erode1px: false, thresholdFactor: 0.8, maxCandidates: 60, allowRotated90: true },
+    { targetSw: 820, customCornerThreshold, erode1px: false, thresholdFactor: 1.18, maxCandidates: 60, allowRotated90: true }
+  ];
+
+  // Pass 3: Focused A4 ROI crops — eliminates printed exam text below/beside OMR header from competing
+  if (srcH > srcW * 1.08) {
+    // Portrait A4: OMR header is typically in top half (0°) or bottom half (180° scanned upside-down)
+    const halfH = Math.round(srcH * 0.54);
+    recoveryConfigs.push(
+      { targetSw: 820, customCornerThreshold, erode1px: false, maxCandidates: 56, roi: { x: 0, y: 0, w: srcW, h: halfH } },
+      { targetSw: 820, customCornerThreshold, erode1px: true, maxCandidates: 56, roi: { x: 0, y: 0, w: srcW, h: halfH } },
+      { targetSw: 820, customCornerThreshold, erode1px: false, maxCandidates: 56, roi: { x: 0, y: srcH - halfH, w: srcW, h: halfH } },
+      { targetSw: 820, customCornerThreshold, erode1px: true, maxCandidates: 56, roi: { x: 0, y: srcH - halfH, w: srcW, h: halfH } }
+    );
+  } else if (srcW > srcH * 1.08) {
+    // Landscape A4 (e.g., scanned 90°/270° sideways): OMR header may sit in left or right half vertically
+    const halfW = Math.round(srcW * 0.54);
+    recoveryConfigs.push(
+      { targetSw: 720, customCornerThreshold, erode1px: false, maxCandidates: 56, allowRotated90: true, roi: { x: 0, y: 0, w: halfW, h: srcH } },
+      { targetSw: 720, customCornerThreshold, erode1px: true, maxCandidates: 56, allowRotated90: true, roi: { x: 0, y: 0, w: halfW, h: srcH } },
+      { targetSw: 720, customCornerThreshold, erode1px: false, maxCandidates: 56, allowRotated90: true, roi: { x: srcW - halfW, y: 0, w: halfW, h: srcH } },
+      { targetSw: 720, customCornerThreshold, erode1px: true, maxCandidates: 56, allowRotated90: true, roi: { x: srcW - halfW, y: 0, w: halfW, h: srcH } }
+    );
+  }
+
+  for (const cfg of recoveryConfigs) {
+    const q = detectQuadInCanvas(srcCanvas, cfg);
+    if (consider(q)) {
+      return bestState.current;
     }
   }
 
-  if (lbDark < rbDark * 0.8 && ltDark < rtDark) {
-    flipCanvasHorizontal(canvas);
-    actionTaken = true;
+  if (requireQuad) {
+    return bestState.current;
   }
 
-  return actionTaken;
+  // Fallback check: compare against direct full-image fit (protects pre-cropped sheets without 4 corner markers)
+  const fallbackCanvas = document.createElement('canvas');
+  fallbackCanvas.width = 1000;
+  fallbackCanvas.height = 500;
+  fallbackCanvas.getContext('2d')?.drawImage(srcCanvas, 0, 0, 1000, 500);
+  autoCorrectOrientation(fallbackCanvas, template, allowHorizontalFlip);
+  const fallbackConf = evaluateCanonicalSheetScore(fallbackCanvas, template);
+
+  if (bestState.current && bestState.current.confidence >= Math.max(45, fallbackConf - 10)) {
+    return bestState.current;
+  }
+
+  return { warpedCanvas: fallbackCanvas, quad: null, confidence: fallbackConf };
 }
 
 export interface DigitBubbleCoord {
@@ -1477,10 +1848,266 @@ export function buildDigitBubbles(
   return result;
 }
 
+const BLOCK_RING_DIRS: [number, number][] = [
+  [1, 0],
+  [0.707, 0.707],
+  [0, 1],
+  [-0.707, 0.707],
+  [-1, 0],
+  [-0.707, -0.707],
+  [0, -1],
+  [0.707, -0.707]
+];
+const BLOCK_HALO_OFFSETS: [number, number][] = [
+  [10, 10],
+  [-10, 10],
+  [-10, -10],
+  [10, -10]
+];
+
+export const ZERO_GRID_OFFSET: SheetGridOffset = { dx: 0, dy: 0 };
+
+function sampleNeutralGray(data: Uint8ClampedArray, w: number, h: number, x: number, y: number): number {
+  const px = Math.max(0, Math.min(w - 1, Math.round(x)));
+  const py = Math.max(0, Math.min(h - 1, Math.round(y)));
+  const idx = (py * w + px) * 4;
+  const r = data[idx];
+  const g = data[idx + 1];
+  const b = data[idx + 2];
+  // Ignore saturated colored OMR annotation rings (green/red/yellow/indigo) so regrading yields identical alignment
+  const maxC = r > g ? (r > b ? r : b) : (g > b ? g : b);
+  const minC = r < g ? (r < b ? r : b) : (g < b ? g : b);
+  if (maxC - minC > 45) return 235;
+  return (77 * r + 150 * g + 29 * b) >> 8;
+}
+
+/**
+ * Finds a single uniform (dx, dy) micro-shift (clamped to ±maxShift px) for an entire block of printed bubbles
+ * by maximizing printed circle outline contrast (center & diagonal white-gap vs circle perimeter at r≈7..8px).
+ * Keeps every row and column strictly straight and immune to nearby dark-ink pull.
+ */
+export function estimateBlockGridOffset(
+  data: Uint8ClampedArray,
+  w: number,
+  h: number,
+  nominalPoints: { x: number; y: number }[],
+  maxShift: number = 5
+): SheetGridOffset {
+  if (!nominalPoints || nominalPoints.length === 0) return { dx: 0, dy: 0 };
+
+  // Subsample evenly up to 28 bubbles in the block for fast (<0.5ms) & stable estimation
+  const maxSamples = 28;
+  const step = nominalPoints.length > maxSamples ? nominalPoints.length / maxSamples : 1;
+  const samples: { x: number; y: number }[] = [];
+  for (let i = 0; i < nominalPoints.length && samples.length < maxSamples; i += step) {
+    const pt = nominalPoints[Math.floor(i)];
+    if (pt.x >= 16 && pt.x < w - 16 && pt.y >= 16 && pt.y < h - 16) {
+      samples.push(pt);
+    }
+  }
+  if (samples.length === 0) return { dx: 0, dy: 0 };
+
+  const evalShift = (dx: number, dy: number): number => {
+    let totalScore = 0;
+    for (let si = 0; si < samples.length; si++) {
+      const cx = samples[si].x + dx;
+      const cy = samples[si].y + dy;
+
+      const centerMean =
+        (sampleNeutralGray(data, w, h, cx, cy) +
+          sampleNeutralGray(data, w, h, cx - 2, cy) +
+          sampleNeutralGray(data, w, h, cx + 2, cy) +
+          sampleNeutralGray(data, w, h, cx, cy - 2) +
+          sampleNeutralGray(data, w, h, cx, cy + 2)) *
+        0.2;
+
+      let ringSum = 0;
+      for (let d = 0; d < 8; d++) {
+        const [ux, uy] = BLOCK_RING_DIRS[d];
+        const g7 = sampleNeutralGray(data, w, h, cx + ux * 7, cy + uy * 7);
+        const g8 = sampleNeutralGray(data, w, h, cx + ux * 8, cy + uy * 8);
+        ringSum += g7 < g8 ? g7 : g8;
+      }
+      const ringMean = ringSum * 0.125;
+
+      let haloSum = 0;
+      for (let hi = 0; hi < 4; hi++) {
+        const [hx, hy] = BLOCK_HALO_OFFSETS[hi];
+        haloSum += sampleNeutralGray(data, w, h, cx + hx, cy + hy);
+      }
+      const haloMean = haloSum * 0.25;
+
+      const innerContrast = centerMean > ringMean ? centerMean - ringMean : 0;
+      const outerContrast = haloMean > ringMean ? haloMean - ringMean : 0;
+      totalScore += innerContrast * 1.15 + outerContrast * 0.85;
+    }
+    return totalScore / samples.length - 0.65 * (dx * dx + dy * dy);
+  };
+
+  const zeroScore = evalShift(0, 0);
+  let bestScore = zeroScore;
+  let bestDx = 0;
+  let bestDy = 0;
+
+  for (let dy = -maxShift; dy <= maxShift; dy++) {
+    for (let dx = -maxShift; dx <= maxShift; dx++) {
+      if (dx === 0 && dy === 0) continue;
+      const sc = evalShift(dx, dy);
+      if (sc > bestScore) {
+        bestScore = sc;
+        bestDx = dx;
+        bestDy = dy;
+      }
+    }
+  }
+
+  // Only shift away from (0, 0) when it decisively improves printed-circle alignment
+  if (bestScore <= zeroScore + 3.0) {
+    return { dx: 0, dy: 0 };
+  }
+  return { dx: bestDx, dy: bestDy };
+}
+
+/**
+ * Computes uniform per-section grid offsets (MÃ ĐỀ, SBD, Part I column blocks, Part II, Part III, Part IV)
+ * on a canonical 1000x500 sheet canvas (works identically on raw warpedCanvas and already-annotated images).
+ */
+export function computeSheetBlockOffsets(
+  sheetCanvas: HTMLCanvasElement,
+  template?: ExamTemplate | null
+): SheetBlockOffsets {
+  const ctx = sheetCanvas.getContext('2d', { willReadFrequently: true });
+  const w = Math.min(sheetCanvas.width || 1000, 1000);
+  const h = Math.min(sheetCanvas.height || 500, 500);
+  if (!ctx || w <= 0 || h <= 0) {
+    return {
+      examCode: { dx: 0, dy: 0 },
+      sbd: { dx: 0, dy: 0 },
+      p1Cols: [{ dx: 0, dy: 0 }],
+      p2: { dx: 0, dy: 0 },
+      p3: { dx: 0, dy: 0 },
+      p4: { dx: 0, dy: 0 }
+    };
+  }
+
+  const data = ctx.getImageData(0, 0, w, h).data;
+
+  // 1. MÃ ĐỀ block
+  const examCols = template?.learnedConfig?.examCodeCols || [62, 85, 108];
+  const examYs = template?.learnedConfig?.examCodeYs || [242, 266, 290, 314, 338, 362, 386, 410, 434, 458];
+  const examPts: { x: number; y: number }[] = [];
+  for (const cx of examCols) {
+    for (const cy of examYs) examPts.push({ x: cx, y: cy });
+  }
+  const examCode = estimateBlockGridOffset(data, w, h, examPts, 5);
+
+  // 2. SBD block
+  const sbdCols = template?.learnedConfig?.sbdCols || [185, 209, 231, 255, 278, 301];
+  const sbdYs = template?.learnedConfig?.sbdYs || [242, 266, 290, 314, 338, 362, 386, 410, 434, 458];
+  const sbdPts: { x: number; y: number }[] = [];
+  for (const cx of sbdCols) {
+    for (const cy of sbdYs) sbdPts.push({ x: cx, y: cy });
+  }
+  const sbd = estimateBlockGridOffset(data, w, h, sbdPts, 5);
+
+  // 3. Part I column blocks (1 uniform shift per 12-question column group)
+  const p1Count = template ? template.p1Count : 12;
+  const learnedP1 = template?.learnedConfig?.p1Coords;
+  const actualP1Limit = learnedP1 && learnedP1.length > 0 ? learnedP1.length : p1Count;
+  const defaultP1Ys = [198, 221, 245, 269, 292, 317, 340, 365, 388, 412, 436, 459];
+  const numP1Cols = Math.max(1, Math.ceil(actualP1Limit / 12));
+  const p1Cols: SheetGridOffset[] = [];
+  for (let colIdx = 0; colIdx < numP1Cols; colIdx++) {
+    const colPts: { x: number; y: number }[] = [];
+    const startQ = colIdx * 12 + 1;
+    const endQ = Math.min(actualP1Limit, (colIdx + 1) * 12);
+    for (let q = startQ; q <= endQ; q++) {
+      if (learnedP1 && learnedP1[q - 1]) {
+        for (const o of learnedP1[q - 1].options) colPts.push({ x: o.x, y: o.y });
+      } else {
+        const rowInCol = (q - 1) % 12;
+        const rawY = defaultP1Ys[rowInCol];
+        const baseXs =
+          colIdx === 0
+            ? [381, 404, 426, 449]
+            : colIdx === 1
+              ? [495, 518, 540, 563]
+              : colIdx === 2
+                ? [605, 628, 650, 673]
+                : [715, 738, 760, 783];
+        for (const bx of baseXs) colPts.push({ x: bx, y: rawY });
+      }
+    }
+    p1Cols.push(estimateBlockGridOffset(data, w, h, colPts, 5));
+  }
+
+  // 4. Part II Đ/S block
+  const p2Count = template ? template.p2Count : 4;
+  const learnedP2 = template?.learnedConfig?.p2Coords;
+  const actualP2Limit = learnedP2 && learnedP2.length > 0 ? learnedP2.length : Math.min(8, p2Count);
+  const defaultP2Cols: Record<number, [number, number]> = {
+    1: [671, 694],
+    2: [753, 775],
+    3: [858, 881],
+    4: [940, 963]
+  };
+  const defaultP2Ys = [222, 246, 270, 294];
+  const p2Pts: { x: number; y: number }[] = [];
+  for (let q = 1; q <= actualP2Limit; q++) {
+    if (learnedP2 && learnedP2[q - 1]) {
+      for (const s of learnedP2[q - 1].subs) {
+        p2Pts.push({ x: s.xd, y: s.y }, { x: s.xs, y: s.y });
+      }
+    } else {
+      const [xd, xs] = defaultP2Cols[q] || [671, 694];
+      for (const y of defaultP2Ys) p2Pts.push({ x: xd, y }, { x: xs, y });
+    }
+  }
+  const p2 = estimateBlockGridOffset(data, w, h, p2Pts, 5);
+
+  // 5. Part III Matching block
+  const p3Count = template ? template.p3Count || 0 : 0;
+  const learnedP3 = template?.learnedConfig?.p3Coords;
+  const p3Pts: { x: number; y: number }[] = [];
+  if (p3Count > 0) {
+    const defaultP3Xs = [671, 694, 717, 740];
+    for (let q = 1; q <= p3Count; q++) {
+      if (learnedP3 && learnedP3[q - 1]) {
+        for (const o of learnedP3[q - 1].options) p3Pts.push({ x: o.x, y: o.y });
+      } else {
+        const rawY = 345 + (q - 1) * 26;
+        for (const bx of defaultP3Xs) p3Pts.push({ x: bx, y: rawY });
+      }
+    }
+  }
+  const p3 = estimateBlockGridOffset(data, w, h, p3Pts, 5);
+
+  // 6. Part IV Bubble block
+  const p4Count = template ? template.p4Count || 0 : 0;
+  const learnedP4Bubbles = template?.learnedConfig?.p4BubbleCoords;
+  const isP4Bubbles =
+    p4Count > 0 && (template?.p4Mode === 'bubbles' || Boolean(learnedP4Bubbles && learnedP4Bubbles.length > 0));
+  const p4Pts: { x: number; y: number }[] = [];
+  if (isP4Bubbles) {
+    for (let q = 1; q <= p4Count; q++) {
+      if (learnedP4Bubbles && learnedP4Bubbles[q - 1]) {
+        for (const o of learnedP4Bubbles[q - 1].options) p4Pts.push({ x: o.x, y: o.y });
+      } else {
+        const rawY = HTM_P4_YS[q - 1] ?? 411 + (q - 1) * 24;
+        for (const bx of HTM_P4_XS) p4Pts.push({ x: bx, y: rawY });
+      }
+    }
+  }
+  const p4 = estimateBlockGridOffset(data, w, h, p4Pts, 5);
+
+  return { examCode, sbd, p1Cols, p2, p3, p4 };
+}
+
 export function detectExamCodeFromSheet(
   warpedCanvas: HTMLCanvasElement,
   template?: ExamTemplate,
-  customSensitivity?: CameraSensitivityConfig
+  customSensitivity?: CameraSensitivityConfig,
+  precomputedOffset?: SheetGridOffset
 ): DetectedExamCodeResult {
   const sensitivity = customSensitivity || template?.cameraSensitivity || getSavedCameraSensitivity();
   const bubbleThreshold = sensitivity.bubbleThreshold ?? 125;
@@ -1491,8 +2118,19 @@ export function detectExamCodeFromSheet(
   const imgData = ctx.getImageData(0, 0, w, h);
   const data = imgData.data;
 
-  const cols = template?.learnedConfig?.examCodeCols || [62, 85, 108];
-  const ys = template?.learnedConfig?.examCodeYs || [242, 266, 290, 314, 338, 362, 386, 410, 434, 458];
+  const baseCols = template?.learnedConfig?.examCodeCols || [62, 85, 108];
+  const baseYs = template?.learnedConfig?.examCodeYs || [242, 266, 290, 314, 338, 362, 386, 410, 434, 458];
+  const offset =
+    precomputedOffset ??
+    estimateBlockGridOffset(
+      data,
+      w,
+      h,
+      baseCols.flatMap(cx => baseYs.map(cy => ({ x: cx, y: cy }))),
+      5
+    );
+  const cols = baseCols.map(c => c + offset.dx);
+  const ys = baseYs.map(y => y + offset.dy);
 
   let rawCode = '';
   let filledColsCount = 0;
@@ -1585,7 +2223,8 @@ export function detectExamCodeFromSheet(
 export function detectStudentIdFromSheet(
   warpedCanvas: HTMLCanvasElement,
   template?: ExamTemplate,
-  customSensitivity?: CameraSensitivityConfig
+  customSensitivity?: CameraSensitivityConfig,
+  precomputedOffset?: SheetGridOffset
 ): DetectedStudentIdResult {
   const sensitivity = customSensitivity || template?.cameraSensitivity || getSavedCameraSensitivity();
   const bubbleThreshold = sensitivity.bubbleThreshold ?? 125;
@@ -1596,8 +2235,19 @@ export function detectStudentIdFromSheet(
   const imgData = ctx.getImageData(0, 0, w, h);
   const data = imgData.data;
 
-  const cols = template?.learnedConfig?.sbdCols || [185, 209, 231, 255, 278, 301];
-  const ys = template?.learnedConfig?.sbdYs || [242, 266, 290, 314, 338, 362, 386, 410, 434, 458];
+  const baseCols = template?.learnedConfig?.sbdCols || [185, 209, 231, 255, 278, 301];
+  const baseYs = template?.learnedConfig?.sbdYs || [242, 266, 290, 314, 338, 362, 386, 410, 434, 458];
+  const offset =
+    precomputedOffset ??
+    estimateBlockGridOffset(
+      data,
+      w,
+      h,
+      baseCols.flatMap(cx => baseYs.map(cy => ({ x: cx, y: cy }))),
+      5
+    );
+  const cols = baseCols.map(c => c + offset.dx);
+  const ys = baseYs.map(y => y + offset.dy);
 
   let rawStudentId = '';
   let filledColsCount = 0;
@@ -1703,6 +2353,7 @@ export interface SheetHeaderOverlayOptions {
   hasP2?: boolean;
   hasP3?: boolean;
   hasP4?: boolean;
+  blockOffsets?: SheetBlockOffsets;
 }
 
 /**
@@ -1798,7 +2449,63 @@ export function drawOmrScoreBadgeAtAnchor(
     aCtx.font = 'bold 24px Inter, Arial, sans-serif';
     aCtx.fillStyle = '#dc2626';
     aCtx.textBaseline = 'middle';
-    aCtx.fillText(`${opts.totalScore.toFixed(2)}đ`, cx, 474, clearRect.w - 6);
+    aCtx.fillText(`${opts.totalScore.toFixed(2)}đ`, cx, 476, clearRect.w - 6);
+  }
+  aCtx.restore();
+}
+
+export const ANNOTATED_SHEET_FOOTER_H = 38;
+export const ANNOTATED_CANVAS_H = 500 + ANNOTATED_SHEET_FOOTER_H;
+
+/**
+ * Draws the OMR grading / regrade summary line inside a dedicated 38px footer strip
+ * BELOW the 1000x500 exam sheet (y = 500..538) so it NEVER covers any answer bubbles
+ * (even on dense/tall templates like 12TN-2ĐS-1GN-1ĐK or 24TN-6ĐS), student header,
+ * or the red OMR score badge at [875, 468].
+ */
+export function drawOmrBottomSummaryBanner(
+  aCtx: CanvasRenderingContext2D,
+  opts: {
+    text: string;
+    color: string;
+    template?: ExamTemplate | null;
+  }
+) {
+  const cw = aCtx.canvas.width || 1000;
+  const ch = aCtx.canvas.height || 500;
+
+  aCtx.save();
+  if (ch >= ANNOTATED_CANVAS_H) {
+    // Dedicated footer strip completely below the 1000x500 exam sheet — zero overlap with ANY bubbles!
+    const fy = 500;
+    const fh = ch - fy;
+    aCtx.fillStyle = '#f8fafc';
+    aCtx.fillRect(0, fy, cw, fh);
+    aCtx.strokeStyle = '#cbd5e1';
+    aCtx.lineWidth = 1;
+    aCtx.beginPath();
+    aCtx.moveTo(0, fy + 0.5);
+    aCtx.lineTo(cw, fy + 0.5);
+    aCtx.stroke();
+
+    aCtx.font = 'bold 13px Inter, Arial, sans-serif';
+    aCtx.fillStyle = opts.color;
+    aCtx.textAlign = 'left';
+    aCtx.textBaseline = 'middle';
+    aCtx.fillText(opts.text, 18, fy + fh / 2 + 1, cw - 36);
+  } else {
+    // Legacy fallback if called on a 1000x500 canvas
+    const rx = 336;
+    const rw = 476;
+    const ry = 485;
+    const rh = 15;
+    aCtx.fillStyle = '#ffffff';
+    aCtx.fillRect(rx, ry, rw, rh);
+    aCtx.font = 'bold 10px Inter, Arial, sans-serif';
+    aCtx.fillStyle = opts.color;
+    aCtx.textAlign = 'right';
+    aCtx.textBaseline = 'middle';
+    aCtx.fillText(opts.text, rx + rw - 4, ry + rh / 2, rw - 8);
   }
   aCtx.restore();
 }
@@ -1811,10 +2518,12 @@ export function drawExamCodeAndSbdOverlay(
   aCtx: CanvasRenderingContext2D,
   opts: SheetHeaderOverlayOptions
 ) {
-  const examCols = opts.template?.learnedConfig?.examCodeCols || [62, 85, 108];
-  const examYs = opts.template?.learnedConfig?.examCodeYs || [242, 266, 290, 314, 338, 362, 386, 410, 434, 458];
-  const sbdCols = opts.template?.learnedConfig?.sbdCols || [185, 209, 231, 255, 278, 301];
-  const sbdYs = opts.template?.learnedConfig?.sbdYs || [242, 266, 290, 314, 338, 362, 386, 410, 434, 458];
+  const examOff = opts.blockOffsets?.examCode || ZERO_GRID_OFFSET;
+  const sbdOff = opts.blockOffsets?.sbd || ZERO_GRID_OFFSET;
+  const examCols = (opts.template?.learnedConfig?.examCodeCols || [62, 85, 108]).map(x => x + examOff.dx);
+  const examYs = (opts.template?.learnedConfig?.examCodeYs || [242, 266, 290, 314, 338, 362, 386, 410, 434, 458]).map(y => y + examOff.dy);
+  const sbdCols = (opts.template?.learnedConfig?.sbdCols || [185, 209, 231, 255, 278, 301]).map(x => x + sbdOff.dx);
+  const sbdYs = (opts.template?.learnedConfig?.sbdYs || [242, 266, 290, 314, 338, 362, 386, 410, 434, 458]).map(y => y + sbdOff.dy);
 
   const examMidX = Math.round((examCols[0] + examCols[examCols.length - 1]) / 2);
   const sbdMidX = Math.round((sbdCols[0] + sbdCols[sbdCols.length - 1]) / 2);
@@ -1950,7 +2659,7 @@ export function drawExamCodeAndSbdOverlay(
     examCodeStatus: opts.examCodeStatus
   });
 
-  // 4. Top verification banner — always show ALL parts present in the exam (including 0.00đ)
+  // 4. Bottom verification summary strip (horizontally aligned with red OMR score, never covers top LỚP/HỌ TÊN or red score)
   const hasP1 = opts.hasP1 !== undefined ? opts.hasP1 : (opts.template ? (opts.template.p1Count || 0) > 0 : true);
   const hasP2 = opts.hasP2 !== undefined ? opts.hasP2 : (opts.template ? (opts.template.p2Count || 0) > 0 : true);
   const hasP3 = opts.hasP3 !== undefined ? opts.hasP3 : Boolean(opts.template && (opts.template.p3Count || 0) > 0);
@@ -1965,44 +2674,30 @@ export function drawExamCodeAndSbdOverlay(
     .filter(Boolean)
     .join(' | ');
 
-  aCtx.save();
-  // Clear entire top banner strip cleanly with solid white before printing
-  aCtx.fillStyle = '#ffffff';
-  aCtx.fillRect(20, 13, 646, 22);
-  aCtx.font = 'bold 11px Inter, Arial, sans-serif';
-  aCtx.textAlign = 'left';
+  let summaryText = '';
+  let summaryColor = '#1e1b4b';
   if (opts.examCodeStatus !== 'valid') {
-    aCtx.fillStyle = '#dc2626';
-    aCtx.fillText(
-      `[CẢNH BÁO MÃ ĐỀ] Đọc được: ${opts.detectedExamCodeRaw || 'Trống'} | Chọn đúng Mã đề & đánh dấu lại vòng tô!`,
-      24,
-      29,
-      638
-    );
+    summaryColor = '#dc2626';
+    summaryText = `[CẢNH BÁO MÃ ĐỀ] Đọc được: ${opts.detectedExamCodeRaw || 'Trống'} | Chọn đúng Mã đề để chấm!`;
   } else if (opts.sbdStatus !== 'valid' && opts.sbdStatus !== 'disabled') {
-    aCtx.fillStyle = '#b45309';
-    aCtx.fillText(
-      `[THIẾU SBD] SBD: ${opts.studentId || 'Chưa tô'} | Mã: ${opts.examCode} | ${partSummaryText} | Tổng: ${opts.totalScore.toFixed(2)}đ`,
-      24,
-      29,
-      638
-    );
+    summaryColor = '#b45309';
+    summaryText = `[THIẾU SBD] SBD: ${opts.studentId || 'Chưa tô'} | Mã: ${opts.examCode} | ${partSummaryText} | Tổng: ${opts.totalScore.toFixed(2)}đ`;
   } else {
-    aCtx.fillStyle = '#1e1b4b';
+    summaryColor = '#1e1b4b';
     const sbdSegment =
       opts.sbdStatus === 'disabled'
         ? opts.studentId
           ? `SBD: ${opts.studentId} | `
           : ''
         : `SBD: ${opts.studentId || '------'} | `;
-    aCtx.fillText(
-      `[ĐÃ CHẤM OMR] ${sbdSegment}Mã: ${opts.examCode} | ${partSummaryText} | Tổng: ${opts.totalScore.toFixed(2)}đ`,
-      24,
-      29,
-      638
-    );
+    summaryText = `[ĐÃ CHẤM OMR] ${sbdSegment}Mã: ${opts.examCode} | ${partSummaryText} | Tổng: ${opts.totalScore.toFixed(2)}đ`;
   }
-  aCtx.restore();
+
+  drawOmrBottomSummaryBanner(aCtx, {
+    text: summaryText,
+    color: summaryColor,
+    template: opts.template
+  });
 }
 
 /**
@@ -2155,38 +2850,19 @@ export function gradeCanonicalCanvas(
     return count > 0 ? sum / count : 255;
   }
 
-  function snapBubbleCenter(approxX: number, approxY: number, searchRadius = 8) {
-    let sumW = 0, sumX = 0, sumY = 0;
-    for (let dy = -searchRadius; dy <= searchRadius; dy++) {
-      for (let dx = -searchRadius; dx <= searchRadius; dx++) {
-        const px = approxX + dx;
-        const py = approxY + dy;
-        if (px >= 0 && px < w && py >= 0 && py < h) {
-          const idx = (py * w + px) * 4;
-          const gray = 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
-          const darkWeight = Math.max(0, 160 - gray);
-          if (darkWeight > 20) {
-            sumW += darkWeight;
-            sumX += px * darkWeight;
-            sumY += py * darkWeight;
-          }
-        }
-      }
-    }
-    if (sumW > 100) {
-      return { x: Math.round(sumX / sumW), y: Math.round(sumY / sumW) };
-    }
-    return { x: approxX, y: approxY };
-  }
+  // Compute uniform section-level grid offsets once (keeps all columns/rows straight & centered on printed circles)
+  const blockOffsets = computeSheetBlockOffsets(warpedCanvas, template);
 
   const annotatedCanvas = document.createElement('canvas');
   annotatedCanvas.width = w;
-  annotatedCanvas.height = h;
+  annotatedCanvas.height = h + ANNOTATED_SHEET_FOOTER_H;
   const aCtx = annotatedCanvas.getContext('2d')!;
+  aCtx.fillStyle = '#ffffff';
+  aCtx.fillRect(0, 0, annotatedCanvas.width, annotatedCanvas.height);
   aCtx.drawImage(warpedCanvas, 0, 0);
 
-  const examData = detectedExamData || detectExamCodeFromSheet(warpedCanvas, template, sensitivity);
-  const sbdData = detectedSbdData || detectStudentIdFromSheet(warpedCanvas, template, sensitivity);
+  const examData = detectedExamData || detectExamCodeFromSheet(warpedCanvas, template, sensitivity, blockOffsets.examCode);
+  const sbdData = detectedSbdData || detectStudentIdFromSheet(warpedCanvas, template, sensitivity, blockOffsets.sbd);
   const validCodes = Object.keys(answerKeysMap).sort();
 
   // Resolve Exam Code status
@@ -2260,7 +2936,8 @@ export function gradeCanonicalCanvas(
       scoreP4: p4Count > 0 ? 0 : undefined,
       totalScore: 0,
       hasP3: p3Count > 0,
-      hasP4: p4Count > 0
+      hasP4: p4Count > 0,
+      blockOffsets
     });
 
     const dHash = computeCanonicalSheetHash(warpedCanvas);
@@ -2290,7 +2967,8 @@ export function gradeCanonicalCanvas(
       annotatedCanvas,
       annotatedDataUrl: annotatedCanvas.toDataURL('image/jpeg', 0.68),
       timestamp: new Date().toLocaleString('vi-VN'),
-      sheetFingerprint: `${dHash}::INVALID_CODE`
+      sheetFingerprint: `${dHash}::INVALID_CODE`,
+      blockOffsets
     };
   }
 
@@ -2337,7 +3015,9 @@ export function gradeCanonicalCanvas(
       questionOptions = p1Options.map((opt, i) => ({ opt, x: baseXs[i], y: rawY }));
     }
 
-    const snappedPoints = questionOptions.map(pt => snapBubbleCenter(pt.x, pt.y));
+    const colBlockIdx = Math.floor((q - 1) / 12);
+    const p1Off = blockOffsets.p1Cols[colBlockIdx] || blockOffsets.p1Cols[0] || ZERO_GRID_OFFSET;
+    const snappedPoints = questionOptions.map(pt => ({ x: pt.x + p1Off.dx, y: pt.y + p1Off.dy }));
     const densities = snappedPoints.map(pt => getBubbleMean(pt.x, pt.y, 6));
 
     let minIdx = 0;
@@ -2370,14 +3050,14 @@ export function gradeCanonicalCanvas(
         if (idx >= 0) {
           const pt = snappedPoints[idx];
           aCtx.strokeStyle = '#dc2626';
-          aCtx.lineWidth = 3;
-          aCtx.beginPath(); aCtx.arc(pt.x, pt.y, 9, 0, Math.PI * 2); aCtx.stroke();
+          aCtx.lineWidth = 2.8;
+          aCtx.beginPath(); aCtx.arc(pt.x, pt.y, 8.5, 0, Math.PI * 2); aCtx.stroke();
         }
       });
       if (correctPoint) {
         aCtx.strokeStyle = '#eab308';
-        aCtx.lineWidth = 2.5;
-        aCtx.beginPath(); aCtx.arc(correctPoint.x, correctPoint.y, 8, 0, Math.PI * 2); aCtx.stroke();
+        aCtx.lineWidth = 2.2;
+        aCtx.beginPath(); aCtx.arc(correctPoint.x, correctPoint.y, 7.8, 0, Math.PI * 2); aCtx.stroke();
       }
       aCtx.font = 'bold 11px Inter, sans-serif';
       aCtx.fillStyle = '#dc2626';
@@ -2386,19 +3066,19 @@ export function gradeCanonicalCanvas(
       scoreP1 += scoreEachP1;
       const chosenPt = snappedPoints[minIdx];
       aCtx.strokeStyle = '#16a34a';
-      aCtx.lineWidth = 3;
-      aCtx.beginPath(); aCtx.arc(chosenPt.x, chosenPt.y, 9, 0, Math.PI * 2); aCtx.stroke();
+      aCtx.lineWidth = 2.8;
+      aCtx.beginPath(); aCtx.arc(chosenPt.x, chosenPt.y, 8.5, 0, Math.PI * 2); aCtx.stroke();
     } else {
       if (chosen !== null && chosen !== 'Chưa tô') {
         const chosenPt = snappedPoints[minIdx];
         aCtx.strokeStyle = '#dc2626';
-        aCtx.lineWidth = 3;
-        aCtx.beginPath(); aCtx.arc(chosenPt.x, chosenPt.y, 9, 0, Math.PI * 2); aCtx.stroke();
+        aCtx.lineWidth = 2.8;
+        aCtx.beginPath(); aCtx.arc(chosenPt.x, chosenPt.y, 8.5, 0, Math.PI * 2); aCtx.stroke();
       }
       if (correctPoint) {
         aCtx.strokeStyle = '#eab308';
-        aCtx.lineWidth = 2.5;
-        aCtx.beginPath(); aCtx.arc(correctPoint.x, correctPoint.y, 8, 0, Math.PI * 2); aCtx.stroke();
+        aCtx.lineWidth = 2.2;
+        aCtx.beginPath(); aCtx.arc(correctPoint.x, correctPoint.y, 7.8, 0, Math.PI * 2); aCtx.stroke();
       }
     }
 
@@ -2412,7 +3092,8 @@ export function gradeCanonicalCanvas(
     });
   }
 
-  // Part II grading
+  // Part II grading (uniformly aligned to printed Đ/S grid)
+  const p2Off = blockOffsets.p2 || ZERO_GRID_OFFSET;
   const p2Cols: Record<number, [number, number]> = {
     1: [671, 694],
     2: [753, 775],
@@ -2445,6 +3126,9 @@ export function gradeCanonicalCanvas(
         xd = dCol;
         xs = sCol;
       }
+      xd += p2Off.dx;
+      xs += p2Off.dx;
+      y += p2Off.dy;
 
       const vd = getBubbleMean(xd, y);
       const vs = getBubbleMean(xs, y);
@@ -2520,7 +3204,8 @@ export function gradeCanonicalCanvas(
         }));
       }
 
-      const snapped = matchingOptions.map(pt => snapBubbleCenter(pt.x, pt.y));
+      const p3Off = blockOffsets.p3 || ZERO_GRID_OFFSET;
+      const snapped = matchingOptions.map(pt => ({ x: pt.x + p3Off.dx, y: pt.y + p3Off.dy }));
       const densities = snapped.map(pt => getBubbleMean(pt.x, pt.y, 6));
 
       let minIdx = 0;
@@ -2593,7 +3278,8 @@ export function gradeCanonicalCanvas(
           }));
         }
 
-        const snapped = p4Options.map(pt => snapBubbleCenter(pt.x, pt.y));
+        const p4Off = blockOffsets.p4 || ZERO_GRID_OFFSET;
+        const snapped = p4Options.map(pt => ({ x: pt.x + p4Off.dx, y: pt.y + p4Off.dy }));
         const densities = snapped.map(pt => getBubbleMean(pt.x, pt.y, 6));
 
         let minIdx = 0;
@@ -2689,10 +3375,12 @@ export function gradeCanonicalCanvas(
 
   const totalScore = Math.min(10.0, scoreP1 + scoreP2 + scoreP3 + scoreP4);
 
-  const examCols = template?.learnedConfig?.examCodeCols || [62, 85, 108];
-  const examYs = template?.learnedConfig?.examCodeYs || [242, 266, 290, 314, 338, 362, 386, 410, 434, 458];
-  const sbdCols = template?.learnedConfig?.sbdCols || [185, 209, 231, 255, 278, 301];
-  const sbdYs = template?.learnedConfig?.sbdYs || [242, 266, 290, 314, 338, 362, 386, 410, 434, 458];
+  const examOff = blockOffsets.examCode || ZERO_GRID_OFFSET;
+  const sbdOff = blockOffsets.sbd || ZERO_GRID_OFFSET;
+  const examCols = (template?.learnedConfig?.examCodeCols || [62, 85, 108]).map(x => x + examOff.dx);
+  const examYs = (template?.learnedConfig?.examCodeYs || [242, 266, 290, 314, 338, 362, 386, 410, 434, 458]).map(y => y + examOff.dy);
+  const sbdCols = (template?.learnedConfig?.sbdCols || [185, 209, 231, 255, 278, 301]).map(x => x + sbdOff.dx);
+  const sbdYs = (template?.learnedConfig?.sbdYs || [242, 266, 290, 314, 338, 362, 386, 410, 434, 458]).map(y => y + sbdOff.dy);
 
   const finalExamBubbles =
     examData && examData.bubbles && examData.bubbles.length > 0
@@ -2718,7 +3406,8 @@ export function gradeCanonicalCanvas(
     scoreP4,
     totalScore,
     hasP3: p3Count > 0 || p3Results.length > 0,
-    hasP4: p4Count > 0 || p4Results.length > 0
+    hasP4: p4Count > 0 || p4Results.length > 0,
+    blockOffsets
   });
 
   const partialResult = {
@@ -2758,7 +3447,8 @@ export function gradeCanonicalCanvas(
     annotatedCanvas,
     annotatedDataUrl: annotatedCanvas.toDataURL('image/jpeg', 0.68),
     timestamp: new Date().toLocaleString('vi-VN'),
-    sheetFingerprint
+    sheetFingerprint,
+    blockOffsets
   };
 }
 

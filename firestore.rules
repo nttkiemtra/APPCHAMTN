@@ -1,6 +1,7 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+    // Default-deny safety net
     match /{document=**} {
       allow read, write: if false;
     }
@@ -10,15 +11,45 @@ service cloud.firestore {
     }
 
     function isSignedInAndVerified() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+      return isSignedIn()
+        && request.auth.token.email is string
+        && request.auth.token.email_verified == true;
+    }
+
+    function callerEmail() {
+      return request.auth.token.email.lower();
+    }
+
+    function callerMemberId() {
+      return callerEmail().replace('[^a-z0-9]', '_');
     }
 
     function isRootAdmin() {
-      return isSignedInAndVerified() && request.auth.token.email == 'nttkiemtra@gmail.com';
+      return isSignedInAndVerified() && callerEmail() == 'nttkiemtra@gmail.com';
+    }
+
+    function isActiveMember() {
+      return isRootAdmin() || (
+        isSignedInAndVerified()
+        && exists(/databases/$(database)/documents/members/$(callerMemberId()))
+        && get(/databases/$(database)/documents/members/$(callerMemberId())).data.status == 'active'
+      );
+    }
+
+    function isDelegatedAdmin() {
+      return isSignedInAndVerified()
+        && exists(/databases/$(database)/documents/members/$(callerMemberId()))
+        && get(/databases/$(database)/documents/members/$(callerMemberId())).data.status == 'active'
+        && get(/databases/$(database)/documents/members/$(callerMemberId())).data.role == 'admin';
     }
 
     function isOwner(userId) {
       return isSignedInAndVerified() && request.auth.uid == userId;
+    }
+
+    function isParentSessionOwnedByCaller(sessionId) {
+      return exists(/databases/$(database)/documents/sessions/$(sessionId))
+        && get(/databases/$(database)/documents/sessions/$(sessionId)).data.teacherId == request.auth.uid;
     }
 
     function incoming() {
@@ -34,37 +65,81 @@ service cloud.firestore {
     }
 
     function isValidUser(data, userId) {
-      return data.userId == userId
-        && data.email is string && data.email.size() <= 256
+      return data.keys().hasAll(['userId', 'email'])
+        && data.keys().hasOnly([
+          'userId', 'email', 'displayName', 'photoURL', 'role',
+          'twoFactorEnabled', 'createdAt', 'updatedAt'
+        ])
+        && data.userId == userId
+        && data.email is string && data.email.size() > 0 && data.email.size() <= 256
         && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 128))
         && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 1024))
         && (!('role' in data) || (data.role in ['teacher', 'admin']))
-        && (!('twoFactorEnabled' in data) || (data.twoFactorEnabled is bool));
+        && (!('twoFactorEnabled' in data) || (data.twoFactorEnabled is bool))
+        && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64))
+        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
     }
 
     function isValidSession(data) {
-      return data.teacherId == request.auth.uid
+      return data.keys().hasAll(['id', 'teacherId', 'name'])
+        && data.keys().hasOnly([
+          'id', 'cloudDocId', 'name', 'className', 'classes', 'subject',
+          'templateId', 'defaultCode', 'createdAt', 'updatedAt', 'teacherId',
+          'totalGraded', 'answerKeys', 'answerKeyConfigured',
+          'answerKeysByTemplate', 'answerKeyConfiguredByTemplate',
+          'scoringByTemplate', 'academicYear', 'semester', 'isArchived'
+        ])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && (!('cloudDocId' in data) || isValidId(data.cloudDocId))
+        && data.teacherId == request.auth.uid
         && data.name is string && data.name.size() > 0 && data.name.size() <= 256
         && (!('className' in data) || (data.className is string && data.className.size() <= 64))
+        && (!('classes' in data) || (
+          data.classes is list
+          && data.classes.size() <= 50
+          && (data.classes.size() == 0 || (data.classes[0] is string && data.classes[0].size() <= 64))
+        ))
         && (!('subject' in data) || (data.subject is string && data.subject.size() <= 128))
         && (!('templateId' in data) || (data.templateId is string && data.templateId.size() <= 128))
         && (!('defaultCode' in data) || (data.defaultCode is string && data.defaultCode.size() <= 32))
         && (!('academicYear' in data) || (data.academicYear is string && data.academicYear.size() <= 32))
         && (!('semester' in data) || (data.semester is string && data.semester.size() <= 16))
-        && (!('isArchived' in data) || (data.isArchived is bool));
+        && (!('isArchived' in data) || (data.isArchived is bool))
+        && (!('totalGraded' in data) || (data.totalGraded is number && data.totalGraded >= 0 && data.totalGraded <= 100000))
+        && (!('answerKeys' in data) || (data.answerKeys is map))
+        && (!('answerKeyConfigured' in data) || (data.answerKeyConfigured is bool))
+        && (!('answerKeysByTemplate' in data) || (data.answerKeysByTemplate is map))
+        && (!('answerKeyConfiguredByTemplate' in data) || (data.answerKeyConfiguredByTemplate is map))
+        && (!('scoringByTemplate' in data) || (data.scoringByTemplate is map))
+        && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64))
+        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
     }
 
     function isValidAiFeedbackMap(fb) {
       return fb is map
+        && fb.keys().hasOnly(['evaluation', 'strength', 'improvement', 'message'])
         && (!('evaluation' in fb) || (fb.evaluation is string && fb.evaluation.size() <= 1024))
         && (!('strength' in fb) || (fb.strength is string && fb.strength.size() <= 1024))
         && (!('improvement' in fb) || (fb.improvement is string && fb.improvement.size() <= 1024))
         && (!('message' in fb) || (fb.message is string && fb.message.size() <= 1024));
     }
 
-    function isValidSubmission(data, sessionId) {
-      return data.teacherId == request.auth.uid
+    function isValidSubmission(data, sessionId, submissionId) {
+      return data.keys().hasAll(['id', 'sessionId', 'teacherId', 'studentName', 'totalScore'])
+        && data.keys().hasOnly([
+          'id', 'timestamp', 'sessionId', 'logicalSessionId', 'sessionName',
+          'teacherId', 'studentName', 'studentId', 'className', 'examCode',
+          'scoreP1', 'scoreP2', 'scoreP3', 'scoreP4', 'totalScore',
+          'annotatedImgData', 'breakdownP1', 'breakdownP2', 'breakdownP3', 'breakdownP4',
+          'aiFeedback', 'syncedToCloud', 'sheetFingerprint', 'updatedAt'
+        ])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 128 && data.id == submissionId
+        && data.teacherId == request.auth.uid
         && data.sessionId == sessionId
+        && (!('logicalSessionId' in data) || (data.logicalSessionId is string && data.logicalSessionId.size() <= 128))
+        && (!('sessionName' in data) || (data.sessionName is string && data.sessionName.size() <= 256))
+        && (!('timestamp' in data) || (data.timestamp is string && data.timestamp.size() <= 64))
+        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64))
         && data.studentName is string && data.studentName.size() > 0 && data.studentName.size() <= 128
         && (!('studentId' in data) || (data.studentId is string && data.studentId.size() <= 64))
         && (!('className' in data) || (data.className is string && data.className.size() <= 64))
@@ -74,17 +149,31 @@ service cloud.firestore {
         && (!('scoreP2' in data) || (data.scoreP2 is number && data.scoreP2 >= 0 && data.scoreP2 <= 10))
         && (!('scoreP3' in data) || (data.scoreP3 is number && data.scoreP3 >= 0 && data.scoreP3 <= 10))
         && (!('scoreP4' in data) || (data.scoreP4 is number && data.scoreP4 >= 0 && data.scoreP4 <= 10))
+        && (!('annotatedImgData' in data) || (data.annotatedImgData is string && data.annotatedImgData.size() == 0))
+        && (!('breakdownP1' in data) || (data.breakdownP1 is list && data.breakdownP1.size() <= 120))
+        && (!('breakdownP2' in data) || (data.breakdownP2 is list && data.breakdownP2.size() <= 60))
+        && (!('breakdownP3' in data) || (data.breakdownP3 is list && data.breakdownP3.size() <= 60))
+        && (!('breakdownP4' in data) || (data.breakdownP4 is list && data.breakdownP4.size() <= 60))
+        && (!('syncedToCloud' in data) || (data.syncedToCloud is bool))
+        && (!('sheetFingerprint' in data) || (data.sheetFingerprint is string && data.sheetFingerprint.size() <= 256))
         && (!('aiFeedback' in data) || (data.aiFeedback is string && data.aiFeedback.size() <= 2048) || isValidAiFeedbackMap(data.aiFeedback));
     }
 
-    function isValidMember(data) {
-      return data.id is string && data.id.size() > 0 && data.id.size() <= 128
+    function isValidMember(data, memberId) {
+      return data.keys().hasAll(['id', 'email', 'displayName', 'role', 'startDate', 'endDate', 'status'])
+        && data.keys().hasOnly([
+          'id', 'email', 'displayName', 'role', 'startDate', 'endDate',
+          'status', 'createdAt', 'updatedAt', 'notes', 'addedBy'
+        ])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 128 && data.id == memberId
         && data.email is string && data.email.size() > 0 && data.email.size() <= 256
         && data.displayName is string && data.displayName.size() > 0 && data.displayName.size() <= 128
         && data.role in ['admin', 'user']
         && data.status in ['active', 'locked']
-        && data.startDate is string && data.startDate.size() <= 32
-        && data.endDate is string && data.endDate.size() <= 32
+        && data.startDate is string && data.startDate.size() > 0 && data.startDate.size() <= 32
+        && data.endDate is string && data.endDate.size() > 0 && data.endDate.size() <= 32
+        && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64))
+        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64))
         && (!('notes' in data) || (data.notes is string && data.notes.size() <= 512))
         && (!('addedBy' in data) || (data.addedBy is string && data.addedBy.size() <= 256));
     }
@@ -98,31 +187,65 @@ service cloud.firestore {
       allow update: if isValidId(userId) && isOwner(userId)
         && isValidUser(incoming(), userId)
         && incoming().userId == existing().userId
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'email', 'displayName', 'photoURL', 'role', 'twoFactorEnabled', 'updatedAt'
+        ])
         && (isRootAdmin() || !('role' in incoming()) || incoming().role == existing().role || incoming().role == 'teacher');
       allow delete: if isValidId(userId) && isOwner(userId);
     }
 
     match /sessions/{sessionId} {
-      allow get: if isValidId(sessionId) && isSignedInAndVerified() && existing().teacherId == request.auth.uid;
+      allow get: if isValidId(sessionId) && isSignedInAndVerified()
+        && existing().teacherId == request.auth.uid
+        && isActiveMember();
       allow list: if isSignedInAndVerified() && existing().teacherId == request.auth.uid;
-      allow create: if isValidId(sessionId) && isSignedInAndVerified() && isValidSession(incoming());
+      allow create: if isValidId(sessionId) && isSignedInAndVerified()
+        && isValidSession(incoming())
+        && isActiveMember();
       allow update: if isValidId(sessionId) && isSignedInAndVerified()
+        && isValidSession(incoming())
         && existing().teacherId == request.auth.uid
         && incoming().teacherId == existing().teacherId
-        && isValidSession(incoming());
-      allow delete: if isValidId(sessionId) && isSignedInAndVerified() && existing().teacherId == request.auth.uid;
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'id', 'cloudDocId', 'name', 'className', 'classes', 'subject',
+          'templateId', 'defaultCode', 'createdAt', 'updatedAt',
+          'totalGraded', 'answerKeys', 'answerKeyConfigured',
+          'answerKeysByTemplate', 'answerKeyConfiguredByTemplate',
+          'scoringByTemplate', 'academicYear', 'semester', 'isArchived'
+        ])
+        && isActiveMember();
+      allow delete: if isValidId(sessionId) && isSignedInAndVerified()
+        && existing().teacherId == request.auth.uid
+        && isActiveMember();
 
       match /submissions/{submissionId} {
-        allow get: if isValidId(sessionId) && isValidId(submissionId) && isSignedInAndVerified() && existing().teacherId == request.auth.uid;
-        allow list: if isValidId(sessionId) && isSignedInAndVerified() && existing().teacherId == request.auth.uid;
+        allow get: if isValidId(sessionId) && isValidId(submissionId) && isSignedInAndVerified()
+          && existing().teacherId == request.auth.uid
+          && isActiveMember();
+        allow list: if isValidId(sessionId) && isSignedInAndVerified()
+          && existing().teacherId == request.auth.uid;
         allow create: if isValidId(sessionId) && isValidId(submissionId) && isSignedInAndVerified()
-          && isValidSubmission(incoming(), sessionId);
+          && isValidSubmission(incoming(), sessionId, submissionId)
+          && isActiveMember()
+          && isParentSessionOwnedByCaller(sessionId);
         allow update: if isValidId(sessionId) && isValidId(submissionId) && isSignedInAndVerified()
+          && isValidSubmission(incoming(), sessionId, submissionId)
           && existing().teacherId == request.auth.uid
           && incoming().teacherId == existing().teacherId
           && incoming().sessionId == existing().sessionId
-          && isValidSubmission(incoming(), sessionId);
-        allow delete: if isValidId(sessionId) && isValidId(submissionId) && isSignedInAndVerified() && existing().teacherId == request.auth.uid;
+          && incoming().id == existing().id
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'timestamp', 'logicalSessionId', 'sessionName', 'studentName',
+            'studentId', 'className', 'examCode', 'scoreP1', 'scoreP2',
+            'scoreP3', 'scoreP4', 'totalScore', 'annotatedImgData',
+            'breakdownP1', 'breakdownP2', 'breakdownP3', 'breakdownP4',
+            'aiFeedback', 'syncedToCloud', 'sheetFingerprint', 'updatedAt'
+          ])
+          && isActiveMember()
+          && isParentSessionOwnedByCaller(sessionId);
+        allow delete: if isValidId(sessionId) && isValidId(submissionId) && isSignedInAndVerified()
+          && existing().teacherId == request.auth.uid
+          && isActiveMember();
       }
     }
 
@@ -130,34 +253,56 @@ service cloud.firestore {
       allow get: if isValidId(memberId) && (
         isRootAdmin() ||
         (isSignedInAndVerified() && (
-          existing().email == request.auth.token.email ||
-          existing().addedBy == request.auth.token.email
+          existing().email == callerEmail() ||
+          existing().addedBy == callerEmail()
         ))
       );
       allow list: if isRootAdmin() || (
         isSignedInAndVerified() && (
-          existing().email == request.auth.token.email ||
-          existing().addedBy == request.auth.token.email
+          existing().email == callerEmail() ||
+          existing().addedBy == callerEmail()
         )
       );
-      allow create: if isValidId(memberId) && isSignedInAndVerified() && isValidMember(incoming()) && (
-        isRootAdmin() || (
-          incoming().addedBy == request.auth.token.email &&
-          incoming().role == 'user' &&
-          incoming().email != 'nttkiemtra@gmail.com'
-        )
-      );
-      allow update: if isValidId(memberId) && isSignedInAndVerified() && isValidMember(incoming()) && (
-        isRootAdmin() || (
-          existing().addedBy == request.auth.token.email &&
-          incoming().addedBy == existing().addedBy &&
-          incoming().email == existing().email &&
-          incoming().role == 'user'
-        )
-      );
+      allow create: if isValidId(memberId) && isSignedInAndVerified()
+        && isValidMember(incoming(), memberId)
+        && (
+          isRootAdmin() || (
+            incoming().addedBy == callerEmail()
+            && incoming().role == 'user'
+            && incoming().email != 'nttkiemtra@gmail.com'
+            && incoming().email != callerEmail()
+            && isDelegatedAdmin()
+          )
+        );
+      allow update: if isValidId(memberId) && isSignedInAndVerified()
+        && isValidMember(incoming(), memberId)
+        && incoming().id == existing().id
+        && incoming().email == existing().email
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'role', 'startDate', 'endDate', 'status',
+          'updatedAt', 'notes', 'addedBy'
+        ])
+        && (
+          isRootAdmin() || (
+            existing().role == 'user'
+            && existing().addedBy == callerEmail()
+            && incoming().addedBy == existing().addedBy
+            && incoming().role == 'user'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'startDate', 'endDate', 'status', 'updatedAt', 'notes'
+            ])
+            && isDelegatedAdmin()
+          )
+        );
       allow delete: if isValidId(memberId) && isSignedInAndVerified()
         && existing().email != 'nttkiemtra@gmail.com'
-        && (isRootAdmin() || existing().addedBy == request.auth.token.email);
+        && (
+          isRootAdmin() || (
+            existing().role == 'user'
+            && existing().addedBy == callerEmail()
+            && isDelegatedAdmin()
+          )
+        );
     }
   }
 }

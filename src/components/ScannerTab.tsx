@@ -43,17 +43,20 @@ import {
   OMRGradingResult
 } from '../types';
 import {
+  ANNOTATED_CANVAS_H,
   autoCorrectOrientation,
   buildDigitBubbles,
+  computeSheetBlockOffsets,
   detectExamCodeFromSheet,
   detectStudentIdFromSheet,
   drawExamCodeAndSbdOverlay,
+  extractCanonicalSheetRobust,
   find4CornerMarkers,
   flipCanvasHorizontal,
   gradeCanonicalCanvas,
+  ZERO_GRID_OFFSET,
   playAudioFeedback,
   rotateCanvas180,
-  rotateCanvas90,
   warpToCanonicalCanvas,
   getSavedCameraSensitivity,
   formatP3ItemLabel,
@@ -95,6 +98,8 @@ interface ScannerTabProps {
   onDownloadZip: () => void;
   onExportClassZip?: (sessionId: string, className: string) => void;
   onExportClassCsv?: (sessionId: string, className: string) => void;
+  canGrade?: boolean;
+  onRequireAuth?: () => void;
 }
 
 export const ScannerTab: React.FC<ScannerTabProps> = ({
@@ -119,7 +124,9 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
   onViewScorecard,
   onDownloadZip,
   onExportClassZip,
-  onExportClassCsv
+  onExportClassCsv,
+  canGrade = true,
+  onRequireAuth
 }) => {
   const isVi = language === 'vi';
   const activeSession = sessions.find(s => s.id === activeSessionId) || sessions[0];
@@ -425,6 +432,11 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
   };
 
   const requireReadyToGrade = async (): Promise<boolean> => {
+    if (!canGrade) {
+      playAudioFeedback('warning', soundEnabled);
+      onRequireAuth?.();
+      return false;
+    }
     if (!isSessionTemplateConfigured(activeSession, activeTemplate?.id)) {
       return ensureAnswerKeysConfigured();
     }
@@ -532,23 +544,34 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
     wCtx.fillStyle = '#ffffff';
     wCtx.fillRect(0, 0, 1000, 500);
 
+    const annotatedCanvas = document.createElement('canvas');
+    annotatedCanvas.width = 1000;
+    annotatedCanvas.height = ANNOTATED_CANVAS_H;
+    const aCtx = annotatedCanvas.getContext('2d')!;
+    aCtx.fillStyle = '#ffffff';
+    aCtx.fillRect(0, 0, 1000, ANNOTATED_CANVAS_H);
+
     if (record.annotatedImgData) {
       await new Promise<void>(resolve => {
         const img = new Image();
         img.onload = () => {
-          wCtx.drawImage(img, 0, 0, 1000, 500);
+          const isExtendedFooter = img.naturalHeight > 515;
+          if (isExtendedFooter) {
+            const sheetSrcH = Math.round(img.naturalHeight * (500 / ANNOTATED_CANVAS_H));
+            wCtx.drawImage(img, 0, 0, img.naturalWidth, sheetSrcH, 0, 0, 1000, 500);
+            aCtx.drawImage(img, 0, 0, 1000, ANNOTATED_CANVAS_H);
+          } else {
+            wCtx.drawImage(img, 0, 0, 1000, 500);
+            aCtx.drawImage(img, 0, 0, 1000, 500);
+          }
           resolve();
         };
         img.onerror = () => resolve();
         img.src = record.annotatedImgData!;
       });
+    } else {
+      aCtx.drawImage(warpedCanvas, 0, 0);
     }
-
-    const annotatedCanvas = document.createElement('canvas');
-    annotatedCanvas.width = 1000;
-    annotatedCanvas.height = 500;
-    const aCtx = annotatedCanvas.getContext('2d')!;
-    aCtx.drawImage(warpedCanvas, 0, 0);
 
     const sbdEnabled = sbdRecognitionEnabledRef.current;
     const sbdColsCount = activeTemplate?.learnedConfig?.sbdCols?.length || 6;
@@ -885,23 +908,18 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
 
     const cameraSens = activeTemplate?.cameraSensitivity || getSavedCameraSensitivity();
 
-    // Find 4 corner black markers using calibrated threshold (or fallback to confirmed live-preview quad)
-    const quad = find4CornerMarkers(offCtx, srcW, srcH, cameraSens.cornerThreshold) || hintQuad || null;
-    let warpedCanvas: HTMLCanvasElement;
+    // Multi-pass robust 4-corner detection + template-invariant orientation correction
+    // (handles full A4 PDF pages, markers touching 1px borders, 90°/180°/270° scans, and prevents false 180° flips)
+    const extracted = extractCanonicalSheetRobust(offCanvas, {
+      template: activeTemplate,
+      customCornerThreshold: cameraSens.cornerThreshold,
+      hintQuad: hintQuad || null,
+      requireQuad,
+      allowHorizontalFlip: Boolean(hintQuad || requireQuad)
+    });
 
-    if (quad) {
-      warpedCanvas = warpToCanonicalCanvas(offCanvas, quad, 1000, 500);
-    } else if (requireQuad) {
-      return null;
-    } else {
-      warpedCanvas = document.createElement('canvas');
-      warpedCanvas.width = 1000;
-      warpedCanvas.height = 500;
-      warpedCanvas.getContext('2d')?.drawImage(offCanvas, 0, 0, 1000, 500);
-    }
-
-    // Auto correct upside down or mirror
-    autoCorrectOrientation(warpedCanvas);
+    if (!extracted) return null;
+    const { warpedCanvas } = extracted;
 
     return gradeWarpedCanvasWithValidation(warpedCanvas, suggestedStudentName);
   };
@@ -913,6 +931,10 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
     hintExamCode?: string,
     existingSaved?: { id: string; timestamp: string; className: string }
   ) => {
+    if (!canGrade) {
+      onRequireAuth?.();
+      return;
+    }
     setIsProcessing(true);
     setProcessingMsg(isVi ? 'Đang phân tích 4 mốc định vị và nắn phẳng bài thi...' : 'Detecting 4 corners and warping...');
 
@@ -1662,6 +1684,11 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
 
   // Multi-page PDF & Image File Upload Handler (supports multiple PDFs at once & appending)
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>, appendMode = false) => {
+    if (!canGrade) {
+      e.target.value = '';
+      onRequireAuth?.();
+      return;
+    }
     stopCamera();
     const files = Array.from(e.target.files || []);
     if (files.length === 0) return;
@@ -1796,6 +1823,10 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
 
   // Batch grade all pages in queue sequentially without stale React state closures
   const handleBatchGradeAll = async () => {
+    if (!canGrade) {
+      onRequireAuth?.();
+      return;
+    }
     if (batchQueue.length === 0 || isBatchRunning) return;
     if (!(await requireReadyToGrade())) return;
     setIsBatchRunning(true);
@@ -1981,6 +2012,10 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
 
   // Save current record to class roster (blocks invalid Exam Code, warns on missing SBD)
   const handleSaveCurrent = async (options?: { skipSbdConfirm?: boolean }): Promise<boolean> => {
+    if (!canGrade) {
+      onRequireAuth?.();
+      return false;
+    }
     if (!currentResult || !activeSession) return false;
     if (!requireClassName()) return false;
 
@@ -2143,16 +2178,27 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
   // Re-annotate canvas visuals cleanly (bubbles + updated score & SBD banner)
   const reAnnotateCanvas = (res: OMRGradingResult) => {
     if (!res.warpedCanvas || !res.annotatedCanvas) return;
+    if (res.annotatedCanvas.width !== 1000 || res.annotatedCanvas.height !== ANNOTATED_CANVAS_H) {
+      res.annotatedCanvas.width = 1000;
+      res.annotatedCanvas.height = ANNOTATED_CANVAS_H;
+    }
     const aCtx = res.annotatedCanvas.getContext('2d')!;
+    aCtx.fillStyle = '#ffffff';
+    aCtx.fillRect(0, 0, res.annotatedCanvas.width, res.annotatedCanvas.height);
     aCtx.drawImage(res.warpedCanvas, 0, 0);
 
-    // Draw Part I circles based on learnedConfig or default coords
+    const blockOffsets =
+      res.blockOffsets || (res.blockOffsets = computeSheetBlockOffsets(res.warpedCanvas, activeTemplate));
+
+    // Draw Part I circles based on learnedConfig or default coords with uniform column block offset
     const learnedP1 = activeTemplate?.learnedConfig?.p1Coords;
     const defaultP1Xs = [381, 404, 426, 449];
     const defaultP1Ys = [198, 221, 245, 269, 292, 317, 340, 365, 388, 412, 436, 459];
     res.p1Results.forEach(item => {
       const qIdx = item.question - 1;
-      const options =
+      const colBlockIdx = Math.floor(qIdx / 12);
+      const p1Off = blockOffsets.p1Cols[colBlockIdx] || blockOffsets.p1Cols[0] || ZERO_GRID_OFFSET;
+      const rawOptions =
         learnedP1 && learnedP1[qIdx]
           ? learnedP1[qIdx].options
           : ['A', 'B', 'C', 'D'].map((opt, oi) => ({
@@ -2160,34 +2206,36 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
               x: defaultP1Xs[oi],
               y: defaultP1Ys[qIdx] ?? 198 + qIdx * 24
             }));
+      const options = rawOptions.map(o => ({ opt: o.opt, x: o.x + p1Off.dx, y: o.y + p1Off.dy }));
       const chosenPt = options.find(o => o.opt === item.chosen);
       const correctPt = options.find(o => o.opt === item.correct);
       if (item.isCorrect && chosenPt) {
         aCtx.strokeStyle = '#16a34a';
-        aCtx.lineWidth = 2.5;
+        aCtx.lineWidth = 2.8;
         aCtx.beginPath();
-        aCtx.arc(chosenPt.x, chosenPt.y, 8, 0, Math.PI * 2);
+        aCtx.arc(chosenPt.x, chosenPt.y, 8.5, 0, Math.PI * 2);
         aCtx.stroke();
       } else {
         if (chosenPt) {
           aCtx.strokeStyle = '#dc2626';
-          aCtx.lineWidth = 2.5;
+          aCtx.lineWidth = 2.8;
           aCtx.beginPath();
-          aCtx.arc(chosenPt.x, chosenPt.y, 8, 0, Math.PI * 2);
+          aCtx.arc(chosenPt.x, chosenPt.y, 8.5, 0, Math.PI * 2);
           aCtx.stroke();
         }
         if (correctPt) {
           aCtx.strokeStyle = '#eab308';
-          aCtx.lineWidth = 2;
+          aCtx.lineWidth = 2.2;
           aCtx.beginPath();
-          aCtx.arc(correctPt.x, correctPt.y, 7.5, 0, Math.PI * 2);
+          aCtx.arc(correctPt.x, correctPt.y, 7.8, 0, Math.PI * 2);
           aCtx.stroke();
         }
       }
     });
 
-    // Draw Part II circles
+    // Draw Part II circles with uniform block offset
     const learnedP2 = activeTemplate?.learnedConfig?.p2Coords;
+    const p2Off = blockOffsets.p2 || ZERO_GRID_OFFSET;
     const defaultP2Cols = [
       { xd: 536, xs: 558, ys: [222, 247, 270, 295] },
       { xd: 618, xs: 641, ys: [222, 247, 270, 295] },
@@ -2208,37 +2256,42 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
       subs.forEach(s => {
         const detail = item.subDetails[s.sub];
         if (!detail) return;
-        const chosenX = detail.chosen === 'Đ' ? s.xd : detail.chosen === 'S' ? s.xs : null;
-        const correctX = detail.correct === 'Đ' ? s.xd : s.xs;
+        const sxD = s.xd + p2Off.dx;
+        const sxS = s.xs + p2Off.dx;
+        const sy = s.y + p2Off.dy;
+        const chosenX = detail.chosen === 'Đ' ? sxD : detail.chosen === 'S' ? sxS : null;
+        const correctX = detail.correct === 'Đ' ? sxD : sxS;
         if (detail.isCorrect && chosenX !== null) {
           aCtx.strokeStyle = '#16a34a';
           aCtx.lineWidth = 2.5;
           aCtx.beginPath();
-          aCtx.arc(chosenX, s.y, 7, 0, Math.PI * 2);
+          aCtx.arc(chosenX, sy, 7.5, 0, Math.PI * 2);
           aCtx.stroke();
         } else {
           if (chosenX !== null) {
             aCtx.strokeStyle = '#dc2626';
             aCtx.lineWidth = 2.5;
             aCtx.beginPath();
-            aCtx.arc(chosenX, s.y, 7, 0, Math.PI * 2);
+            aCtx.arc(chosenX, sy, 7.5, 0, Math.PI * 2);
             aCtx.stroke();
           }
           aCtx.strokeStyle = '#eab308';
           aCtx.lineWidth = 2;
           aCtx.beginPath();
-          aCtx.arc(correctX, s.y, 6.5, 0, Math.PI * 2);
+          aCtx.arc(correctX, sy, 7, 0, Math.PI * 2);
           aCtx.stroke();
         }
       });
     });
 
-    // Draw Part III circles if any
+    // Draw Part III circles if any with uniform block offset
     const learnedP3 = activeTemplate?.learnedConfig?.p3Coords;
+    const p3Off = blockOffsets.p3 || ZERO_GRID_OFFSET;
     if (res.p3Results && res.p3Results.length > 0 && learnedP3) {
       res.p3Results.forEach(item => {
-        const coords = learnedP3[item.item - 1]?.options;
-        if (!coords) return;
+        const rawCoords = learnedP3[item.item - 1]?.options;
+        if (!rawCoords) return;
+        const coords = rawCoords.map(o => ({ opt: o.opt, x: o.x + p3Off.dx, y: o.y + p3Off.dy }));
         const chosenPt = coords.find(o => o.opt === item.chosen);
         const correctPt = coords.find(o => o.opt === item.correct);
         if (item.isCorrect && chosenPt) {
@@ -2266,12 +2319,14 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
       });
     }
 
-    // Draw Part IV bubble circles if any
+    // Draw Part IV bubble circles if any with uniform block offset
     const learnedP4Bubbles = activeTemplate?.learnedConfig?.p4BubbleCoords;
+    const p4Off = blockOffsets.p4 || ZERO_GRID_OFFSET;
     if (res.p4Results && res.p4Results.length > 0 && learnedP4Bubbles) {
       res.p4Results.forEach(item => {
-        const coords = learnedP4Bubbles[item.question - 1]?.options;
-        if (!coords) return;
+        const rawCoords = learnedP4Bubbles[item.question - 1]?.options;
+        if (!rawCoords) return;
+        const coords = rawCoords.map(o => ({ opt: o.opt, x: o.x + p4Off.dx, y: o.y + p4Off.dy }));
         const studentOpt = item.studentText.trim().toUpperCase();
         const correctOpt = item.correctText.trim().toUpperCase();
         const chosenPt = coords.find(o => o.opt === studentOpt);
@@ -2301,8 +2356,14 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
       });
     }
 
-    // Draw MÃ ĐỀ bubbles, SBD bubbles, warning frames (if any), score badge & top banner
-    const { examCols, examYs, sbdCols, sbdYs } = getExamAndSbdCoords();
+    // Draw MÃ ĐỀ bubbles, SBD bubbles, warning frames (if any), score badge & footer banner
+    const { examCols: rawExamCols, examYs: rawExamYs, sbdCols: rawSbdCols, sbdYs: rawSbdYs } = getExamAndSbdCoords();
+    const examOff = blockOffsets.examCode || ZERO_GRID_OFFSET;
+    const sbdOff = blockOffsets.sbd || ZERO_GRID_OFFSET;
+    const examCols = rawExamCols.map(x => x + examOff.dx);
+    const examYs = rawExamYs.map(y => y + examOff.dy);
+    const sbdCols = rawSbdCols.map(x => x + sbdOff.dx);
+    const sbdYs = rawSbdYs.map(y => y + sbdOff.dy);
     const resolvedExamStatus = res.examCodeStatus || (answerKeys[res.examCode] ? 'valid' : 'invalid');
     const resolvedSbdStatus = !sbdRecognitionEnabledRef.current
       ? 'disabled'
@@ -2329,7 +2390,8 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
       hasP1: (activeTemplate.p1Count || 0) > 0 || (res.p1Results?.length || 0) > 0,
       hasP2: (activeTemplate.p2Count || 0) > 0 || (res.p2Results?.length || 0) > 0,
       hasP3: (activeTemplate.p3Count || 0) > 0 || (res.p3Results?.length || 0) > 0,
-      hasP4: (activeTemplate.p4Count || 0) > 0 || (res.p4Results?.length || 0) > 0
+      hasP4: (activeTemplate.p4Count || 0) > 0 || (res.p4Results?.length || 0) > 0,
+      blockOffsets
     });
 
     res.annotatedDataUrl = res.annotatedCanvas.toDataURL('image/jpeg', 0.68);
@@ -2786,8 +2848,21 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
   const handleSheetPointClick = (clickX: number, clickY: number) => {
     if (!currentResult) return;
 
+    const blockOffsets =
+      currentResult.blockOffsets ||
+      (currentResult.warpedCanvas
+        ? (currentResult.blockOffsets = computeSheetBlockOffsets(currentResult.warpedCanvas, activeTemplate))
+        : null);
+
     // 0A. Check MÃ ĐỀ bubble grid (3 cols x 10 digits)
-    const { examCols, examYs, sbdCols, sbdYs } = getExamAndSbdCoords();
+    const { examCols: rawExamCols, examYs: rawExamYs, sbdCols: rawSbdCols, sbdYs: rawSbdYs } = getExamAndSbdCoords();
+    const examOff = blockOffsets?.examCode || ZERO_GRID_OFFSET;
+    const sbdOff = blockOffsets?.sbd || ZERO_GRID_OFFSET;
+    const examCols = rawExamCols.map(x => x + examOff.dx);
+    const examYs = rawExamYs.map(y => y + examOff.dy);
+    const sbdCols = rawSbdCols.map(x => x + sbdOff.dx);
+    const sbdYs = rawSbdYs.map(y => y + sbdOff.dy);
+
     for (let colIdx = 0; colIdx < examCols.length; colIdx++) {
       for (let digit = 0; digit < examYs.length; digit++) {
         if (Math.hypot(clickX - examCols[colIdx], clickY - examYs[digit]) < 12) {
@@ -2831,8 +2906,10 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
     const learnedP1 = activeTemplate?.learnedConfig?.p1Coords;
     if (learnedP1 && learnedP1.length > 0) {
       for (const item of learnedP1) {
+        const colBlockIdx = Math.floor((item.q - 1) / 12);
+        const p1Off = blockOffsets?.p1Cols[colBlockIdx] || blockOffsets?.p1Cols[0] || ZERO_GRID_OFFSET;
         for (const opt of item.options) {
-          if (Math.hypot(clickX - opt.x, clickY - opt.y) < 14) {
+          if (Math.hypot(clickX - (opt.x + p1Off.dx), clickY - (opt.y + p1Off.dy)) < 14) {
             handleOverrideP1(item.q, opt.opt);
             return;
           }
@@ -2842,10 +2919,11 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
       const p1Options = ['A', 'B', 'C', 'D'];
       const p1Xs = [381, 404, 426, 449];
       const p1Ys = [198, 221, 245, 269, 292, 317, 340, 365, 388, 412, 436, 459];
+      const p1Off = blockOffsets?.p1Cols[0] || ZERO_GRID_OFFSET;
       for (let q = 1; q <= 12; q++) {
-        const y = p1Ys[q - 1];
+        const y = p1Ys[q - 1] + p1Off.dy;
         for (let i = 0; i < 4; i++) {
-          if (Math.hypot(clickX - p1Xs[i], clickY - y) < 14) {
+          if (Math.hypot(clickX - (p1Xs[i] + p1Off.dx), clickY - y) < 14) {
             handleOverrideP1(q, p1Options[i]);
             return;
           }
@@ -2855,14 +2933,15 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
 
     // 2. Check Part II Đ/S bubbles
     const learnedP2 = activeTemplate?.learnedConfig?.p2Coords;
+    const p2Off = blockOffsets?.p2 || ZERO_GRID_OFFSET;
     if (learnedP2 && learnedP2.length > 0) {
       for (const item of learnedP2) {
         for (const sub of item.subs) {
-          if (Math.hypot(clickX - sub.xd, clickY - sub.y) < 13) {
+          if (Math.hypot(clickX - (sub.xd + p2Off.dx), clickY - (sub.y + p2Off.dy)) < 13) {
             handleOverrideP2(item.q, sub.sub, 'Đ');
             return;
           }
-          if (Math.hypot(clickX - sub.xs, clickY - sub.y) < 13) {
+          if (Math.hypot(clickX - (sub.xs + p2Off.dx), clickY - (sub.y + p2Off.dy)) < 13) {
             handleOverrideP2(item.q, sub.sub, 'S');
             return;
           }
@@ -2872,10 +2951,11 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
 
     // 3. Check Part III matching bubbles
     const learnedP3 = activeTemplate?.learnedConfig?.p3Coords;
+    const p3Off = blockOffsets?.p3 || ZERO_GRID_OFFSET;
     if (learnedP3 && learnedP3.length > 0) {
       for (const item of learnedP3) {
         for (const opt of item.options) {
-          if (Math.hypot(clickX - opt.x, clickY - opt.y) < 14) {
+          if (Math.hypot(clickX - (opt.x + p3Off.dx), clickY - (opt.y + p3Off.dy)) < 14) {
             handleOverrideP3(item.item, opt.opt);
             return;
           }
@@ -2885,10 +2965,11 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
 
     // 4. Check Part IV bubbles (if bubble mode)
     const learnedP4Bubbles = activeTemplate?.learnedConfig?.p4BubbleCoords;
+    const p4Off = blockOffsets?.p4 || ZERO_GRID_OFFSET;
     if (learnedP4Bubbles && learnedP4Bubbles.length > 0) {
       for (const item of learnedP4Bubbles) {
         for (const opt of item.options) {
-          if (Math.hypot(clickX - opt.x, clickY - opt.y) < 14) {
+          if (Math.hypot(clickX - (opt.x + p4Off.dx), clickY - (opt.y + p4Off.dy)) < 14) {
             handleOverrideP4(item.item, { studentText: opt.opt });
             return;
           }
@@ -4420,7 +4501,7 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
                 <button
                   onClick={() => {
                     if (currentResult.warpedCanvas) {
-                      rotateCanvas90(currentResult.warpedCanvas);
+                      rotateCanvas180(currentResult.warpedCanvas);
                       const regraded = gradeWarpedCanvasWithValidation(
                         currentResult.warpedCanvas,
                         studentNameInput || currentResult.studentName
@@ -4438,10 +4519,11 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
                       playAudioFeedback(hasExamErr ? 'error' : hasSbdErr ? 'warning' : 'success', soundEnabled);
                     }
                   }}
+                  title="Xoay ngược ảnh 180° và chấm lại"
                   className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 text-xs font-semibold whitespace-nowrap inline-flex items-center gap-1"
                 >
                   <RotateCw className="w-3.5 h-3.5" />
-                  <span>Xoay 90°</span>
+                  <span>Xoay 180°</span>
                 </button>
               </div>
             )}
@@ -4531,8 +4613,10 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
                           alt="Kết quả chấm trực tiếp"
                           onClick={e => {
                             const rect = e.currentTarget.getBoundingClientRect();
-                            const clickX = ((e.clientX - rect.left) * 1000) / rect.width;
-                            const clickY = ((e.clientY - rect.top) * 500) / rect.height;
+                            const imgW = e.currentTarget.naturalWidth || 1000;
+                            const imgH = e.currentTarget.naturalHeight || ANNOTATED_CANVAS_H;
+                            const clickX = ((e.clientX - rect.left) * imgW) / rect.width;
+                            const clickY = ((e.clientY - rect.top) * imgH) / rect.height;
                             handleSheetPointClick(clickX, clickY);
                           }}
                           className="w-full h-auto block cursor-crosshair"
@@ -4717,8 +4801,10 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
                   alt="Ảnh bài chấm gần nhất"
                   onClick={e => {
                     const rect = e.currentTarget.getBoundingClientRect();
-                    const clickX = ((e.clientX - rect.left) * 1000) / rect.width;
-                    const clickY = ((e.clientY - rect.top) * 500) / rect.height;
+                    const imgW = e.currentTarget.naturalWidth || 1000;
+                    const imgH = e.currentTarget.naturalHeight || ANNOTATED_CANVAS_H;
+                    const clickX = ((e.clientX - rect.left) * imgW) / rect.width;
+                    const clickY = ((e.clientY - rect.top) * imgH) / rect.height;
                     handleSheetPointClick(clickX, clickY);
                   }}
                   className="w-full h-auto block cursor-crosshair"
