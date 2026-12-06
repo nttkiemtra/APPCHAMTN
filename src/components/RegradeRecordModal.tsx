@@ -7,7 +7,10 @@ import {
   XCircle,
   AlertTriangle,
   Edit3,
-  RefreshCw
+  RefreshCw,
+  ChevronLeft,
+  ChevronRight,
+  Camera
 } from 'lucide-react';
 import {
   AnswerKeyData,
@@ -30,12 +33,18 @@ import {
   formatP3ItemLabel,
   ZERO_GRID_OFFSET
 } from '../services/omr';
+import { appConfirm } from '../services/dialogService';
 
 interface RegradeRecordModalProps {
   language: Language;
   record: GradedRecord;
   template: ExamTemplate;
   answerKeys: Record<string, AnswerKeyData>;
+  currentIndex?: number;
+  totalCount?: number;
+  onPrev?: () => void;
+  onNext?: () => void;
+  onRetakeRecord?: (record: GradedRecord) => void;
   onClose: () => void;
   onSaveRegraded: (updatedRecord: GradedRecord) => void;
 }
@@ -143,6 +152,11 @@ export const RegradeRecordModal: React.FC<RegradeRecordModalProps> = ({
   record,
   template,
   answerKeys,
+  currentIndex,
+  totalCount,
+  onPrev,
+  onNext,
+  onRetakeRecord,
   onClose,
   onSaveRegraded
 }) => {
@@ -805,8 +819,8 @@ export const RegradeRecordModal: React.FC<RegradeRecordModalProps> = ({
     setHasChanges(false);
   };
 
-  // Save updated record in place
-  const handleSave = () => {
+  // Build updated record object
+  const buildUpdatedRecord = (): GradedRecord => {
     let nextAnnotatedDataUrl = record.annotatedImgData;
     if (imageReady && canvasRef.current && (hasChanges || modifiedKeys.size > 0)) {
       renderPreviewToCanvas(canvasRef.current);
@@ -823,7 +837,7 @@ export const RegradeRecordModal: React.FC<RegradeRecordModalProps> = ({
     const oldVisualHash = record.sheetFingerprint?.split('::')[0] || '';
     const nextFingerprint = oldVisualHash ? `${oldVisualHash}::${answerSig}` : record.sheetFingerprint;
 
-    const updatedRecord: GradedRecord = {
+    return {
       ...record,
       studentName: studentName.trim() || 'Học sinh',
       studentId: studentId.trim(),
@@ -840,46 +854,167 @@ export const RegradeRecordModal: React.FC<RegradeRecordModalProps> = ({
       breakdownP3: p3Results.length > 0 ? p3Results : record.breakdownP3,
       breakdownP4: p4Results.length > 0 ? p4Results : record.breakdownP4,
       syncedToCloud: false,
-      sheetFingerprint: nextFingerprint
+      sheetFingerprint: nextFingerprint,
+      gradingStatus: 'ok',
+      gradingError: undefined
     };
+  };
 
-    onSaveRegraded(updatedRecord);
+  // Save updated record in place
+  const handleSave = () => {
+    onSaveRegraded(buildUpdatedRecord());
     onClose();
   };
+
+  const handleSaveAndNext = () => {
+    onSaveRegraded(buildUpdatedRecord());
+    if (onNext) {
+      onNext();
+    } else {
+      onClose();
+    }
+  };
+
+  const handleNavigate = async (direction: 'prev' | 'next') => {
+    const fn = direction === 'prev' ? onPrev : onNext;
+    if (!fn) return;
+    if (hasChanges) {
+      const ok = await appConfirm({
+        title: isVi ? 'Chưa lưu thay đổi phúc khảo' : 'Unsaved changes',
+        message: isVi
+          ? 'Bạn đã chỉnh sửa bài này nhưng chưa lưu. Bỏ thay đổi để chuyển sang bài khác?'
+          : 'You have unsaved edits on this sheet. Discard changes and switch?',
+        confirmLabel: isVi ? 'Bỏ thay đổi & Chuyển' : 'Discard & Switch',
+        cancelLabel: isVi ? 'Ở lại để lưu' : 'Stay',
+        tone: 'warning'
+      });
+      if (!ok) return;
+    }
+    fn();
+  };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.key === 'ArrowLeft' && onPrev && !hasChanges) {
+        e.preventDefault();
+        onPrev();
+      } else if (e.key === 'ArrowRight' && onNext && !hasChanges) {
+        e.preventDefault();
+        onNext();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onPrev, onNext, hasChanges]);
 
   const examCodeOptions = Array.from(
     new Set([examCode, ...Object.keys(answerKeys)])
   ).sort();
 
+  const hasNavigation = typeof totalCount === 'number' && totalCount > 1 && (Boolean(onPrev) || Boolean(onNext));
+
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4 overflow-y-auto">
       <div className="bg-white rounded-2xl shadow-2xl max-w-6xl w-full max-h-[94vh] overflow-hidden flex flex-col my-auto">
         {/* HEADER */}
-        <div className="px-4 sm:px-6 py-3.5 border-b border-slate-200 flex items-center justify-between bg-slate-50">
-          <div className="flex items-center gap-2.5 min-w-0">
+        <div className="px-4 sm:px-6 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2.5 bg-slate-50">
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
             <div className="w-9 h-9 rounded-xl bg-amber-100 text-amber-700 border border-amber-200 flex items-center justify-center flex-shrink-0">
               <Edit3 className="w-4 h-4" />
             </div>
             <div className="min-w-0">
-              <h3 className="text-sm sm:text-base font-bold text-slate-800 truncate">
-                {isVi
-                  ? `Phúc Khảo & Chấm Lại Bài Thi: ${record.studentName}`
-                  : `Regrade & Review Exam Sheet: ${record.studentName}`}
-              </h3>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h3 className="text-sm sm:text-base font-bold text-slate-800 truncate">
+                  {isVi
+                    ? `Phúc Khảo & Chấm Lại Bài Thi: ${record.studentName}`
+                    : `Regrade & Review Exam Sheet: ${record.studentName}`}
+                </h3>
+                {record.gradingStatus === 'error' && (
+                  <span className="px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-rose-100 text-rose-800 border border-rose-300">
+                    Bài lỗi / Chưa chấm
+                  </span>
+                )}
+              </div>
               <p className="text-[11px] text-slate-500 truncate">
                 {record.sessionName} • Mẫu: {template.name} • Chấm lúc {record.timestamp}
               </p>
             </div>
           </div>
 
-          <button
-            onClick={onClose}
-            className="text-slate-400 hover:text-slate-700 p-1.5 rounded-lg transition"
-            title="Đóng"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-1.5 flex-shrink-0">
+            {hasNavigation && (
+              <div className="flex items-center gap-1 bg-white border border-slate-200 rounded-xl p-1 shadow-2xs">
+                <button
+                  type="button"
+                  onClick={() => void handleNavigate('prev')}
+                  disabled={!onPrev}
+                  className="px-2 py-1 text-xs font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-35 disabled:hover:bg-transparent rounded-lg inline-flex items-center gap-1 transition"
+                  title="Chuyển sang bài trước (phím ←)"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                  <span className="hidden sm:inline">{isVi ? 'Bài trước' : 'Prev'}</span>
+                </button>
+                <span className="px-2 text-[11px] font-extrabold text-indigo-700 tabular-nums">
+                  {(currentIndex ?? 0) + 1} / {totalCount}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleNavigate('next')}
+                  disabled={!onNext}
+                  className="px-2 py-1 text-xs font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-35 disabled:hover:bg-transparent rounded-lg inline-flex items-center gap-1 transition"
+                  title="Chuyển sang bài kế tiếp (phím →)"
+                >
+                  <span className="hidden sm:inline">{isVi ? 'Bài tiếp' : 'Next'}</span>
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+            )}
+
+            {onRetakeRecord && (
+              <button
+                type="button"
+                onClick={() => onRetakeRecord(record)}
+                className="px-2.5 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-xs font-bold rounded-xl inline-flex items-center gap-1 transition"
+                title="Chụp hoặc tải lại ảnh bài này để chấm đè vào đúng vị trí"
+              >
+                <Camera className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">{isVi ? 'Chụp lại' : 'Retake'}</span>
+              </button>
+            )}
+
+            <button
+              onClick={onClose}
+              className="text-slate-400 hover:text-slate-700 p-1.5 rounded-lg transition"
+              title="Đóng"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
+
+        {record.gradingStatus === 'error' && (
+          <div className="px-4 sm:px-6 py-2.5 bg-rose-50 border-b border-rose-200 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-900">
+            <div className="flex items-start gap-2 min-w-0">
+              <AlertTriangle className="w-4 h-4 text-rose-600 flex-shrink-0 mt-0.5" />
+              <div>
+                <span className="font-extrabold">Bài thi này đã được lưu ở trạng thái Lỗi / Chưa chấm: </span>
+                <span>{record.gradingError || 'Không nhận diện được 4 mốc góc hoặc Mã đề chưa hợp lệ.'}</span>
+              </div>
+            </div>
+            {onRetakeRecord && (
+              <button
+                type="button"
+                onClick={() => onRetakeRecord(record)}
+                className="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold rounded-lg shadow-xs inline-flex items-center gap-1.5 transition"
+              >
+                <Camera className="w-3.5 h-3.5" />
+                <span>Chụp / Chấm lại bài này</span>
+              </button>
+            )}
+          </div>
+        )}
 
         {/* BODY */}
         <div className="flex-1 overflow-y-auto p-3 sm:p-5 grid grid-cols-1 lg:grid-cols-12 gap-4">
@@ -1343,17 +1478,42 @@ export const RegradeRecordModal: React.FC<RegradeRecordModalProps> = ({
 
         {/* FOOTER */}
         <div className="px-4 sm:px-6 py-3 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
-          <button
-            type="button"
-            onClick={handleReset}
-            disabled={!hasChanges}
-            className="px-3 py-2 bg-white hover:bg-slate-100 disabled:opacity-40 text-slate-700 border border-slate-300 text-xs font-semibold rounded-xl flex items-center gap-1.5 transition"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            <span>Khôi phục ban đầu</span>
-          </button>
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={handleReset}
+              disabled={!hasChanges}
+              className="px-3 py-2 bg-white hover:bg-slate-100 disabled:opacity-40 text-slate-700 border border-slate-300 text-xs font-semibold rounded-xl flex items-center gap-1.5 transition"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Khôi phục ban đầu</span>
+            </button>
 
-          <div className="flex items-center gap-2">
+            {hasNavigation && (
+              <div className="flex items-center gap-1 sm:hidden">
+                <button
+                  type="button"
+                  onClick={() => void handleNavigate('prev')}
+                  disabled={!onPrev}
+                  className="px-2.5 py-2 bg-white hover:bg-slate-100 disabled:opacity-35 text-slate-700 border border-slate-300 text-xs font-bold rounded-xl inline-flex items-center gap-1"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                  <span>Trước</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleNavigate('next')}
+                  disabled={!onNext}
+                  className="px-2.5 py-2 bg-white hover:bg-slate-100 disabled:opacity-35 text-slate-700 border border-slate-300 text-xs font-bold rounded-xl inline-flex items-center gap-1"
+                >
+                  <span>Tiếp</span>
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap">
             <button
               type="button"
               onClick={onClose}
@@ -1369,6 +1529,17 @@ export const RegradeRecordModal: React.FC<RegradeRecordModalProps> = ({
               <Save className="w-4 h-4" />
               <span>Lưu Kết Quả Chấm Lại</span>
             </button>
+            {onNext && (
+              <button
+                type="button"
+                onClick={handleSaveAndNext}
+                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl shadow-sm transition flex items-center gap-1.5"
+              >
+                <Save className="w-4 h-4" />
+                <span>Lưu &amp; Bài tiếp</span>
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            )}
           </div>
         </div>
       </div>

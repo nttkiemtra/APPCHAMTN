@@ -217,6 +217,8 @@ export interface GradedRecord {
   aiFeedback?: StudentAIFeedback;
   syncedToCloud?: boolean;
   sheetFingerprint?: string;
+  gradingStatus?: 'ok' | 'error';
+  gradingError?: string;
 }
 
 export interface ClassAnalytics {

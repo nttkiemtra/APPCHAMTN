@@ -131,7 +131,7 @@ service cloud.firestore {
           'teacherId', 'studentName', 'studentId', 'className', 'examCode',
           'scoreP1', 'scoreP2', 'scoreP3', 'scoreP4', 'totalScore',
           'annotatedImgData', 'breakdownP1', 'breakdownP2', 'breakdownP3', 'breakdownP4',
-          'aiFeedback', 'syncedToCloud', 'sheetFingerprint', 'updatedAt'
+          'aiFeedback', 'syncedToCloud', 'sheetFingerprint', 'gradingStatus', 'gradingError', 'updatedAt'
         ])
         && data.id is string && data.id.size() > 0 && data.id.size() <= 128 && data.id == submissionId
         && data.teacherId == request.auth.uid
@@ -156,6 +156,8 @@ service cloud.firestore {
         && (!('breakdownP4' in data) || (data.breakdownP4 is list && data.breakdownP4.size() <= 60))
         && (!('syncedToCloud' in data) || (data.syncedToCloud is bool))
         && (!('sheetFingerprint' in data) || (data.sheetFingerprint is string && data.sheetFingerprint.size() <= 256))
+        && (!('gradingStatus' in data) || (data.gradingStatus in ['ok', 'error']))
+        && (!('gradingError' in data) || (data.gradingError is string && data.gradingError.size() <= 512))
         && (!('aiFeedback' in data) || (data.aiFeedback is string && data.aiFeedback.size() <= 2048) || isValidAiFeedbackMap(data.aiFeedback));
     }
 
@@ -239,7 +241,7 @@ service cloud.firestore {
             'studentId', 'className', 'examCode', 'scoreP1', 'scoreP2',
             'scoreP3', 'scoreP4', 'totalScore', 'annotatedImgData',
             'breakdownP1', 'breakdownP2', 'breakdownP3', 'breakdownP4',
-            'aiFeedback', 'syncedToCloud', 'sheetFingerprint', 'updatedAt'
+            'aiFeedback', 'syncedToCloud', 'sheetFingerprint', 'gradingStatus', 'gradingError', 'updatedAt'
           ])
           && isActiveMember()
           && isParentSessionOwnedByCaller(sessionId);

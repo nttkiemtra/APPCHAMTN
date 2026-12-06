@@ -1,10 +1,12 @@
-import { initializeApp } from 'firebase/app';
+import { initializeApp, getApps } from 'firebase/app';
 import {
   getAuth,
   signInWithPopup,
   GoogleAuthProvider,
   onAuthStateChanged,
   signOut,
+  setPersistence,
+  inMemoryPersistence,
   User
 } from 'firebase/auth';
 import {
@@ -75,13 +77,29 @@ const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 
-// Google Auth Provider configured with Workspace Drive scope
+// Google Auth Provider configured with Workspace Drive scopes
+export const WORKSPACE_SCOPES = [
+  'https://www.googleapis.com/auth/drive.file',
+  'https://www.googleapis.com/auth/drive.readonly'
+];
+
 const provider = new GoogleAuthProvider();
-provider.addScope('https://www.googleapis.com/auth/drive.file');
+WORKSPACE_SCOPES.forEach(scope => provider.addScope(scope));
 provider.setCustomParameters({ prompt: 'select_account' });
 
 let cachedAccessToken: string | null = null;
 let isSigningIn = false;
+
+export interface DriveAccountInfo {
+  email: string;
+  displayName?: string;
+  photoURL?: string;
+}
+
+// Separate in-memory token/account for browsing Google Drive so switching Drive accounts
+// never logs out or alters the teacher's main authorized app session
+let driveAccessToken: string | null = null;
+let driveAccountInfo: DriveAccountInfo | null = null;
 
 export async function testConnection(): Promise<boolean> {
   try {
@@ -104,6 +122,8 @@ export const initAuth = (
       if (onAuthSuccess) onAuthSuccess(user, cachedAccessToken || '');
     } else {
       cachedAccessToken = null;
+      driveAccessToken = null;
+      driveAccountInfo = null;
       if (onAuthFailure) onAuthFailure();
     }
   });
@@ -114,10 +134,15 @@ export const googleSignIn = async (): Promise<{ user: User | null; accessToken: 
     isSigningIn = true;
     const result = await signInWithPopup(auth, provider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
-    if (!credential?.accessToken) {
-      throw new Error('Failed to get access token from Firebase Auth');
+    cachedAccessToken = credential?.accessToken || null;
+    if (cachedAccessToken && result.user.email) {
+      driveAccessToken = cachedAccessToken;
+      driveAccountInfo = {
+        email: result.user.email,
+        displayName: result.user.displayName || undefined,
+        photoURL: result.user.photoURL || undefined
+      };
     }
-    cachedAccessToken = credential.accessToken;
 
     // Save/update user profile in Firestore
     try {
@@ -137,6 +162,15 @@ export const googleSignIn = async (): Promise<{ user: User | null; accessToken: 
 
     return { user: result.user, accessToken: cachedAccessToken };
   } catch (error: any) {
+    if (error?.code === 'auth/unauthorized-domain') {
+      const host = typeof window !== 'undefined' ? window.location.hostname : '';
+      return {
+        user: null,
+        accessToken: null,
+        popupBlocked: false,
+        error: `Tên miền "${host}" chưa được cấp phép trong Firebase Authentication. Quản trị viên cần vào Firebase Console → Authentication → Settings → Authorized domains và thêm "${host}".`
+      };
+    }
     if (error?.code === 'auth/popup-blocked' || error?.code === 'auth/popup-closed-by-user' || error?.code === 'auth/cancelled-popup-request') {
       console.warn('Google sign in popup was blocked or closed:', error.code);
       return { user: null, accessToken: null, popupBlocked: true, error: error.message };
@@ -148,13 +182,130 @@ export const googleSignIn = async (): Promise<{ user: User | null; accessToken: 
   }
 };
 
+/**
+ * Connect or switch to any Google Drive account using an isolated in-memory Auth instance,
+ * without changing or signing out the teacher's primary app session.
+ */
+export const connectDriveAccount = async (): Promise<{
+  accessToken: string | null;
+  account: DriveAccountInfo | null;
+  popupBlocked?: boolean;
+  error?: string;
+}> => {
+  try {
+    const driveApp =
+      getApps().find(a => a.name === 'drive-account-selector') ||
+      initializeApp(firebaseConfig, 'drive-account-selector');
+    const driveAuth = getAuth(driveApp);
+    await setPersistence(driveAuth, inMemoryPersistence);
+
+    const driveProvider = new GoogleAuthProvider();
+    WORKSPACE_SCOPES.forEach(scope => driveProvider.addScope(scope));
+    driveProvider.setCustomParameters({ prompt: 'select_account' });
+
+    const result = await signInWithPopup(driveAuth, driveProvider);
+    const credential = GoogleAuthProvider.credentialFromResult(result);
+    const token = credential?.accessToken || null;
+
+    const account: DriveAccountInfo | null = result.user.email
+      ? {
+          email: result.user.email,
+          displayName: result.user.displayName || undefined,
+          photoURL: result.user.photoURL || undefined
+        }
+      : null;
+
+    // Immediately sign out the temporary isolated instance so no extra session persists
+    await signOut(driveAuth).catch(() => {});
+
+    if (!token) {
+      return {
+        accessToken: null,
+        account: null,
+        error: 'Chưa nhận được quyền truy cập Google Drive. Vui lòng thử lại và cho phép đọc tệp Drive.'
+      };
+    }
+
+    driveAccessToken = token;
+    driveAccountInfo = account;
+
+    // If the user selected the same email as their main signed-in app account, also refresh cachedAccessToken
+    if (
+      auth.currentUser?.email &&
+      account?.email &&
+      auth.currentUser.email.toLowerCase() === account.email.toLowerCase()
+    ) {
+      cachedAccessToken = token;
+    }
+
+    return { accessToken: token, account };
+  } catch (error: any) {
+    if (error?.code === 'auth/unauthorized-domain') {
+      const host = typeof window !== 'undefined' ? window.location.hostname : '';
+      return {
+        accessToken: null,
+        account: null,
+        error: `Tên miền "${host}" chưa được cấp phép trong Firebase Authentication.`
+      };
+    }
+    if (
+      error?.code === 'auth/popup-blocked' ||
+      error?.code === 'auth/popup-closed-by-user' ||
+      error?.code === 'auth/cancelled-popup-request'
+    ) {
+      return {
+        accessToken: null,
+        account: null,
+        popupBlocked: true,
+        error: 'Cửa sổ chọn tài khoản Google đã bị đóng hoặc chặn.'
+      };
+    }
+    console.warn('Connect Drive account failed:', error?.message || error);
+    return {
+      accessToken: null,
+      account: null,
+      error: error?.message || 'Không thể kết nối tài khoản Google Drive.'
+    };
+  }
+};
+
 export const getAccessToken = async (): Promise<string | null> => {
   return cachedAccessToken;
+};
+
+export const getDriveAccessToken = async (): Promise<string | null> => {
+  return driveAccessToken || cachedAccessToken;
+};
+
+export const getDriveAccountInfo = (): DriveAccountInfo | null => {
+  if (driveAccountInfo) return driveAccountInfo;
+  if (cachedAccessToken && auth.currentUser?.email) {
+    return {
+      email: auth.currentUser.email,
+      displayName: auth.currentUser.displayName || undefined,
+      photoURL: auth.currentUser.photoURL || undefined
+    };
+  }
+  return null;
+};
+
+export const clearCachedAccessToken = () => {
+  cachedAccessToken = null;
+};
+
+export const clearDriveAccessToken = () => {
+  if (driveAccessToken && driveAccessToken === cachedAccessToken) {
+    cachedAccessToken = null;
+  }
+  driveAccessToken = null;
+  driveAccountInfo = null;
 };
 
 export const logout = async () => {
   await signOut(auth);
   cachedAccessToken = null;
+  driveAccessToken = null;
+  driveAccountInfo = null;
 };
 
 function clampStr(val: unknown, maxLen: number): string {
@@ -275,7 +426,9 @@ export async function syncSubmissionToCloud(record: GradedRecord): Promise<void>
       ...(Array.isArray(record.breakdownP4) ? { breakdownP4: record.breakdownP4.slice(0, 60) } : {}),
       syncedToCloud: true,
       ...(record.sheetFingerprint ? { sheetFingerprint: clampStr(record.sheetFingerprint, 256) } : {}),
-      ...(cleanAiFeedback !== undefined ? { aiFeedback: cleanAiFeedback } : {})
+      ...(cleanAiFeedback !== undefined ? { aiFeedback: cleanAiFeedback } : {}),
+      gradingStatus: record.gradingStatus === 'error' ? 'error' : 'ok',
+      gradingError: record.gradingStatus === 'error' ? clampStr(record.gradingError || 'Bài lỗi chưa chấm', 512) : ''
     };
     Object.keys(cleanRecord).forEach(k => {
       if (cleanRecord[k] === undefined) delete cleanRecord[k];

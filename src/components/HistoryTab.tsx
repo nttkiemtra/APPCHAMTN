@@ -12,7 +12,9 @@ import {
   FileText,
   Edit3,
   FolderArchive,
-  Calendar
+  Calendar,
+  Camera,
+  AlertTriangle
 } from 'lucide-react';
 import { ExamSession, ExamTemplate, GradedRecord, Language } from '../types';
 import { appConfirm } from '../services/dialogService';
@@ -31,9 +33,10 @@ interface HistoryTabProps {
   filterClassName: string;
   onClassFilterChange: (cls: string) => void;
   onOpenArchiveModal: () => void;
-  onViewRecord: (record: GradedRecord) => void;
+  onViewRecord: (record: GradedRecord, orderedIds?: string[]) => void;
   onViewScorecard: (record: GradedRecord) => void;
-  onRegradeRecord: (record: GradedRecord) => void;
+  onRegradeRecord: (record: GradedRecord, orderedIds?: string[]) => void;
+  onRetakeRecord?: (record: GradedRecord) => void;
   onDeleteRecord: (id: string) => void;
   onClearHistory: () => void;
   onDownloadZip: () => void;
@@ -57,6 +60,7 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
   onViewRecord,
   onViewScorecard,
   onRegradeRecord,
+  onRetakeRecord,
   onDeleteRecord,
   onClearHistory,
   onDownloadZip,
@@ -66,6 +70,7 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
 }) => {
   const isVi = language === 'vi';
   const [searchTerm, setSearchTerm] = useState('');
+  const [onlyErrors, setOnlyErrors] = useState(false);
   const [lmsFormat, setLmsFormat] = useState<string>('standard');
   const [isImporting, setIsImporting] = useState(false);
   const archiveInputRef = React.useRef<HTMLInputElement | null>(null);
@@ -98,15 +103,22 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
     filterClassName === 'ALL' ||
     (recClass || '').trim().toLowerCase() === filterClassName.trim().toLowerCase();
 
-  const filteredRecords = sessionFilteredRecords.filter(r => {
-    const matchClass = matchClassFilter(r.className);
+  const classMatchedRecords = sessionFilteredRecords.filter(r => matchClassFilter(r.className));
+  const errorCount = classMatchedRecords.filter(r => r.gradingStatus === 'error').length;
+  const effectiveOnlyErrors = onlyErrors && errorCount > 0;
+
+  const filteredRecords = classMatchedRecords.filter(r => {
+    if (effectiveOnlyErrors && r.gradingStatus !== 'error') return false;
     const matchSearch =
       r.studentName.toLowerCase().includes(searchTerm.toLowerCase()) ||
       (r.studentId || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
       r.className.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      r.examCode.includes(searchTerm);
-    return matchClass && matchSearch;
+      r.examCode.includes(searchTerm) ||
+      (r.gradingError || '').toLowerCase().includes(searchTerm.toLowerCase());
+    return matchSearch;
   });
+
+  const filteredRecordIds = filteredRecords.map(r => r.id);
 
   // Calculate quick stats
   const total = filteredRecords.length;
@@ -373,6 +385,23 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
               })}
             </select>
           </div>
+          {errorCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setOnlyErrors(prev => !prev)}
+              className={`px-2.5 py-1.5 rounded-lg border text-xs font-extrabold inline-flex items-center gap-1.5 transition ${
+                effectiveOnlyErrors
+                  ? 'bg-rose-600 text-white border-rose-700 shadow-xs'
+                  : 'bg-rose-50 hover:bg-rose-100 text-rose-800 border-rose-300'
+              }`}
+              title="Lọc nhanh các bài bị lỗi / chưa chấm để chụp lại hoặc phúc khảo"
+            >
+              <AlertTriangle className="w-3.5 h-3.5" />
+              <span>
+                {isVi ? `Chỉ bài lỗi (${errorCount})` : `Errors only (${errorCount})`}
+              </span>
+            </button>
+          )}
         </div>
 
         <div className="relative w-full lg:w-64">
@@ -399,22 +428,39 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
 
       {/* MOBILE CARD ROSTER (< md) */}
       <div className="md:hidden space-y-2.5">
-        {filteredRecords.map((rec, idx) => (
+        {filteredRecords.map((rec, idx) => {
+          const isErrorRecord = rec.gradingStatus === 'error';
+          return (
           <div
             key={rec.id}
-            className="border border-slate-200 rounded-xl p-3 bg-slate-50/70 space-y-2.5 shadow-xs"
+            className={`border rounded-xl p-3 space-y-2.5 shadow-xs ${
+              isErrorRecord
+                ? 'border-rose-300 bg-rose-50/70'
+                : 'border-slate-200 bg-slate-50/70'
+            }`}
           >
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0 space-y-0.5">
                 <div className="flex items-center gap-1.5 flex-wrap">
                   <span className="text-[11px] font-bold text-slate-400">#{idx + 1}</span>
                   <span className="font-bold text-slate-900 text-sm truncate">{rec.studentName}</span>
+                  {isErrorRecord && (
+                    <span className="inline-flex items-center gap-1 text-[10px] bg-rose-600 text-white font-extrabold px-1.5 py-0.5 rounded">
+                      <AlertTriangle className="w-3 h-3" />
+                      <span>Lỗi / Chưa chấm</span>
+                    </span>
+                  )}
                   {rec.studentId && (
                     <span className="text-[10px] bg-indigo-50 text-indigo-700 font-mono font-bold px-1.5 py-0.5 rounded border border-indigo-200">
                       SBD: {rec.studentId}
                     </span>
                   )}
                 </div>
+                {isErrorRecord && rec.gradingError && (
+                  <p className="text-[11px] font-semibold text-rose-700 leading-snug">
+                    {rec.gradingError}
+                  </p>
+                )}
                 {(() => {
                   const recTmpl = getRecordTemplate(rec);
                   return (
@@ -432,20 +478,35 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
 
               <span
                 className={`font-black text-sm px-2.5 py-1 rounded-lg shrink-0 ${
-                  rec.totalScore >= 8.0
-                    ? 'bg-emerald-100 text-emerald-800'
-                    : rec.totalScore >= 5.0
-                    ? 'bg-blue-100 text-blue-800'
-                    : 'bg-rose-100 text-rose-800'
+                  isErrorRecord
+                    ? 'bg-rose-100 text-rose-800 border border-rose-300'
+                    : rec.totalScore >= 8.0
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : rec.totalScore >= 5.0
+                      ? 'bg-blue-100 text-blue-800'
+                      : 'bg-rose-100 text-rose-800'
                 }`}
               >
-                {rec.totalScore.toFixed(2)}đ
+                {isErrorRecord ? 'LỖI' : `${rec.totalScore.toFixed(2)}đ`}
               </span>
             </div>
 
             <div className="pt-2 border-t border-slate-200/80 flex flex-wrap items-center gap-2">
+              {onRetakeRecord && (
+                <button
+                  onClick={() => onRetakeRecord(rec)}
+                  className={`flex-1 min-h-[42px] py-2 px-2.5 text-xs rounded-xl font-bold transition inline-flex items-center justify-center gap-1.5 ${
+                    isErrorRecord
+                      ? 'bg-rose-600 hover:bg-rose-700 text-white shadow-xs'
+                      : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-300'
+                  }`}
+                >
+                  <Camera className="w-4 h-4" />
+                  <span>Chụp lại</span>
+                </button>
+              )}
               <button
-                onClick={() => onRegradeRecord(rec)}
+                onClick={() => onRegradeRecord(rec, filteredRecordIds)}
                 className="flex-1 min-h-[42px] py-2 px-2.5 text-xs bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 rounded-xl font-bold transition inline-flex items-center justify-center gap-1.5"
               >
                 <Edit3 className="w-4 h-4" />
@@ -459,7 +520,7 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
                 <span>Phiếu Điểm</span>
               </button>
               <button
-                onClick={() => onViewRecord(rec)}
+                onClick={() => onViewRecord(rec, filteredRecordIds)}
                 className="min-h-[42px] py-2 px-3 text-xs bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 rounded-xl font-semibold transition inline-flex items-center justify-center gap-1.5"
               >
                 <Eye className="w-4 h-4" />
@@ -474,7 +535,8 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
               </button>
             </div>
           </div>
-        ))}
+          );
+        })}
 
         {filteredRecords.length === 0 && (
           <div className="border border-dashed border-slate-300 rounded-xl bg-slate-50/70 text-center py-10 px-4 text-slate-600 text-xs space-y-1.5">
@@ -515,21 +577,39 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
               const p2Str = formatRecordPartScore(rec, 2, recTmpl, 'đ');
               const p3Str = formatRecordPartScore(rec, 3, recTmpl, 'đ');
               const p4Str = formatRecordPartScore(rec, 4, recTmpl, 'đ');
+              const isErrorRecord = rec.gradingStatus === 'error';
               return (
-              <tr key={rec.id} className="hover:bg-slate-50 transition">
+              <tr
+                key={rec.id}
+                className={`transition ${isErrorRecord ? 'bg-rose-50/70 hover:bg-rose-50' : 'hover:bg-slate-50'}`}
+              >
                 <td className="py-3 px-3 font-semibold text-slate-600 tabular-nums">{idx + 1}</td>
                 <td className="py-3 px-3 font-bold text-slate-900">
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1.5 flex-wrap">
                     <span>{rec.studentName}</span>
+                    {isErrorRecord && (
+                      <span
+                        className="inline-flex items-center gap-1 text-[10px] bg-rose-600 text-white font-extrabold px-1.5 py-0.5 rounded"
+                        title={rec.gradingError || 'Bài lỗi chưa chấm'}
+                      >
+                        <AlertTriangle className="w-3 h-3" />
+                        <span>Lỗi / Chưa chấm</span>
+                      </span>
+                    )}
                     {rec.studentId && (
                       <span className="text-[11px] bg-indigo-50 text-indigo-800 font-mono font-bold px-1.5 py-0.5 rounded border border-indigo-200">
                         SBD: {rec.studentId}
                       </span>
                     )}
                   </div>
+                  {isErrorRecord && rec.gradingError && (
+                    <div className="text-[11px] font-medium text-rose-700 mt-0.5 max-w-[260px] truncate" title={rec.gradingError}>
+                      {rec.gradingError}
+                    </div>
+                  )}
                 </td>
                 <td className="py-3 px-3 font-bold text-indigo-700">{rec.className}</td>
-                <td className="py-3 px-3 font-bold text-slate-800">{rec.examCode}</td>
+                <td className={`py-3 px-3 font-bold ${isErrorRecord ? 'text-rose-700' : 'text-slate-800'}`}>{rec.examCode}</td>
                 <td className={`py-3 px-3 tabular-nums ${p1Str === '-' ? 'text-slate-500 font-semibold' : 'text-slate-800'}`}>{p1Str}</td>
                 <td className={`py-3 px-3 tabular-nums ${p2Str === '-' ? 'text-slate-500 font-semibold' : 'text-slate-800'}`}>{p2Str}</td>
                 <td className={`py-3 px-3 tabular-nums ${p3Str === '-' ? 'text-slate-500 font-semibold' : 'text-slate-800'}`}>{p3Str}</td>
@@ -537,20 +617,36 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
                 <td className="py-3 px-3 tabular-nums">
                   <span
                     className={`font-black text-sm px-2 py-0.5 rounded-lg ${
-                      rec.totalScore >= 8.0
-                        ? 'bg-emerald-100 text-emerald-900'
-                        : rec.totalScore >= 5.0
-                        ? 'bg-blue-100 text-blue-900'
-                        : 'bg-rose-100 text-rose-900'
+                      isErrorRecord
+                        ? 'bg-rose-100 text-rose-800 border border-rose-300'
+                        : rec.totalScore >= 8.0
+                          ? 'bg-emerald-100 text-emerald-900'
+                          : rec.totalScore >= 5.0
+                          ? 'bg-blue-100 text-blue-900'
+                          : 'bg-rose-100 text-rose-900'
                     }`}
                   >
-                    {rec.totalScore.toFixed(2)}đ
+                    {isErrorRecord ? 'LỖI' : `${rec.totalScore.toFixed(2)}đ`}
                   </span>
                 </td>
                 <td className="py-3 px-3 text-slate-600 text-xs whitespace-nowrap">{rec.timestamp}</td>
                 <td className="py-3 px-3 text-right whitespace-nowrap space-x-1">
+                  {onRetakeRecord && (
+                    <button
+                      onClick={() => onRetakeRecord(rec)}
+                      className={`px-2.5 py-1.5 text-xs rounded-lg font-bold transition inline-flex items-center gap-1 ${
+                        isErrorRecord
+                          ? 'bg-rose-600 hover:bg-rose-700 text-white shadow-xs'
+                          : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-300'
+                      }`}
+                      title="Chụp hoặc tải lại ảnh bài này để chấm đè vào đúng vị trí"
+                    >
+                      <Camera className="w-3.5 h-3.5" />
+                      <span>Chụp lại</span>
+                    </button>
+                  )}
                   <button
-                    onClick={() => onRegradeRecord(rec)}
+                    onClick={() => onRegradeRecord(rec, filteredRecordIds)}
                     className="px-2.5 py-1.5 text-xs bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 rounded-lg font-bold transition inline-flex items-center gap-1"
                     title="Mở lại bài đã chấm để phúc khảo và điều chỉnh đáp án"
                   >
@@ -566,7 +662,7 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
                     <span>Phiếu Điểm</span>
                   </button>
                   <button
-                    onClick={() => onViewRecord(rec)}
+                    onClick={() => onViewRecord(rec, filteredRecordIds)}
                     className="px-2.5 py-1.5 text-xs bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 rounded-lg font-semibold transition inline-flex items-center gap-1"
                     title="Xem ảnh minh chứng bài làm đã chấm"
                   >

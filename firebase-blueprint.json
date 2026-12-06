@@ -72,6 +72,8 @@
         "aiFeedback": { "type": "object" },
         "syncedToCloud": { "type": "boolean" },
         "sheetFingerprint": { "type": "string", "maxLength": 256 },
+        "gradingStatus": { "type": "string", "enum": ["ok", "error"] },
+        "gradingError": { "type": "string", "maxLength": 512 },
         "updatedAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["id", "sessionId", "teacherId", "studentName", "totalScore"]

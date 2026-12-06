@@ -30,9 +30,12 @@ import {
   Lock,
   Play,
   Pause,
-  Volume2
+  Volume2,
+  Cloud,
+  RotateCcw
 } from 'lucide-react';
 import { extractPagesFromPdf, isPdfFile } from '../services/pdfService';
+import { GoogleDrivePickerModal } from './GoogleDrivePickerModal';
 import {
   AnswerKeyData,
   CameraSensitivityConfig,
@@ -100,6 +103,8 @@ interface ScannerTabProps {
   onExportClassCsv?: (sessionId: string, className: string) => void;
   canGrade?: boolean;
   onRequireAuth?: () => void;
+  retakeTargetRecord?: GradedRecord | null;
+  onClearRetakeTarget?: () => void;
 }
 
 export const ScannerTab: React.FC<ScannerTabProps> = ({
@@ -126,7 +131,9 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
   onExportClassZip,
   onExportClassCsv,
   canGrade = true,
-  onRequireAuth
+  onRequireAuth,
+  retakeTargetRecord,
+  onClearRetakeTarget
 }) => {
   const isVi = language === 'vi';
   const activeSession = sessions.find(s => s.id === activeSessionId) || sessions[0];
@@ -346,11 +353,23 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
   const cameraScanPhaseRef = useRef<'scanning' | 'paused_result'>('scanning');
   const pausedQuadSignatureRef = useRef<Int16Array | null>(null);
   const pausedAtRef = useRef<number>(0);
+  const resumedAtRef = useRef<number>(0);
   const sheetRemovedCountRef = useRef<number>(0);
   const sheetChangedCountRef = useRef<number>(0);
   const videoAspectRatioRef = useRef<number>(4 / 3);
   const hasPendingValidationErrorRef = useRef<boolean>(false);
   const pendingLiveCameraSaveRef = useRef<boolean>(false);
+
+  const [activeRetakeTarget, setActiveRetakeTarget] = useState<GradedRecord | null>(null);
+  const activeRetakeTargetRef = useRef<GradedRecord | null>(null);
+  const setRetakeTargetState = (rec: GradedRecord | null) => {
+    activeRetakeTargetRef.current = rec;
+    setActiveRetakeTarget(rec);
+  };
+
+  const [failedCaptureDataUrl, setFailedCaptureDataUrl] = useState<string | null>(null);
+  const [failedCaptureMessage, setFailedCaptureMessage] = useState<string | null>(null);
+  const [failedCaptureSuggestedName, setFailedCaptureSuggestedName] = useState<string>('Học sinh');
 
   const updateClassNameInput = (val: string) => {
     setClassNameInput(val);
@@ -444,10 +463,20 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
     return true;
   };
 
+  const [isDrivePickerOpen, setIsDrivePickerOpen] = useState(false);
+  const [drivePickerAppendMode, setDrivePickerAppendMode] = useState(false);
+
   const triggerProtectedFilePicker = async (inputRef: React.RefObject<HTMLInputElement | null>) => {
     const ready = await requireReadyToGrade();
     if (!ready) return;
     inputRef.current?.click();
+  };
+
+  const triggerProtectedDrivePicker = async (appendMode = false) => {
+    const ready = await requireReadyToGrade();
+    if (!ready) return;
+    setDrivePickerAppendMode(appendMode);
+    setIsDrivePickerOpen(true);
   };
 
   useEffect(() => {
@@ -711,6 +740,34 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
     }
   }, [activeSession?.id]);
 
+  // Synchronize external Retake request (from Sổ Điểm, Ảnh Minh Chứng, or Phúc Khảo)
+  useEffect(() => {
+    if (!retakeTargetRecord) return;
+    setRetakeTargetState(retakeTargetRecord);
+    setFailedCaptureDataUrl(null);
+    setFailedCaptureMessage(null);
+    if (retakeTargetRecord.className) {
+      setClassNameInput(retakeTargetRecord.className);
+      classNameInputRef.current = retakeTargetRecord.className;
+      lastActiveClassRef.current = retakeTargetRecord.className;
+    }
+    setIsSetupCollapsed(true);
+    setActiveSavedRecordId(retakeTargetRecord.id);
+    activeSavedRecordIdRef.current = retakeTargetRecord.id;
+    activeSavedTimestampRef.current = retakeTargetRecord.timestamp;
+    lastSavedClassRef.current = retakeTargetRecord.className || '';
+    setStudentNameInput(retakeTargetRecord.studentName || '');
+    setStudentIdInput(retakeTargetRecord.studentId || '');
+    setSaveNotice(
+      isVi
+        ? `🎯 Đang ở chế độ CHỤP LẠI cho "${retakeTargetRecord.studentName}" — kết quả mới sẽ ghi đè đúng vị trí bài này.`
+        : `Retake mode active for "${retakeTargetRecord.studentName}".`
+    );
+    void hydrateRecordToGradingResult(retakeTargetRecord).then(res => {
+      setCurrentResult(res);
+    });
+  }, [retakeTargetRecord?.id]);
+
   const prevTemplateTrackRef = useRef<string>(
     `${activeSession?.id || ''}::${activeSession?.templateId || ''}`
   );
@@ -924,6 +981,159 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
     return gradeWarpedCanvasWithValidation(warpedCanvas, suggestedStudentName);
   };
 
+  // Create annotated fallback JPEG image when 4 corner markers cannot be detected
+  const createErrorFallbackImage = (
+    src: HTMLImageElement | HTMLCanvasElement,
+    headline: string,
+    detail: string
+  ): string => {
+    const srcW = (src as HTMLImageElement).naturalWidth || src.width || 1000;
+    const srcH = (src as HTMLImageElement).naturalHeight || src.height || 500;
+    const scale = Math.min(1, 1000 / Math.max(1, srcW));
+    const w = Math.max(320, Math.round(srcW * scale));
+    const h = Math.max(200, Math.round(srcH * scale));
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    const ctx = c.getContext('2d');
+    if (ctx) {
+      ctx.drawImage(src, 0, 0, w, h);
+      ctx.fillStyle = 'rgba(190, 18, 60, 0.9)';
+      ctx.fillRect(0, 0, w, 58);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 18px sans-serif';
+      ctx.fillText(headline, 14, 24);
+      ctx.font = '13px sans-serif';
+      ctx.fillText(detail.slice(0, 95), 14, 46);
+    }
+    return c.toDataURL('image/jpeg', 0.7);
+  };
+
+  // Merge retake target metadata so re-capturing overwrites the exact saved slot
+  const applyRetakeTargetMetadata = (record: GradedRecord, retakeTarget: GradedRecord | null): GradedRecord => {
+    if (!retakeTarget) return record;
+    const trimmedOld = (retakeTarget.studentName || '').trim();
+    const isGenericOld =
+      !trimmedOld ||
+      /^Học sinh(\s+#\d+)?$/i.test(trimmedOld) ||
+      /^Lỗi\b/i.test(trimmedOld) ||
+      /^HS SBD\b/i.test(trimmedOld) ||
+      /^Trang\s+\d+/i.test(trimmedOld);
+    return {
+      ...record,
+      id: retakeTarget.id,
+      timestamp: retakeTarget.timestamp || record.timestamp,
+      className: retakeTarget.className || record.className,
+      studentName: !isGenericOld ? retakeTarget.studentName : record.studentName,
+      gradingStatus: record.gradingStatus || 'ok',
+      gradingError: record.gradingStatus === 'error' ? record.gradingError : undefined
+    };
+  };
+
+  // Build an error GradedRecord so errored/unrecognized sheets stay tracked in Sổ Điểm
+  const buildErrorRecord = (params: {
+    suggestedName: string;
+    errorReason: string;
+    graded?: OMRGradingResult | null;
+    rawSource?: HTMLImageElement | HTMLCanvasElement | null;
+    uniqueSuffix?: string;
+    retakeTarget?: GradedRecord | null;
+  }): GradedRecord => {
+    const { suggestedName, errorReason, graded, rawSource, uniqueSuffix, retakeTarget } = params;
+    const finalClass = retakeTarget?.className || classNameInputRef.current.trim() || 'Chưa rõ lớp';
+    const rawSbd = (graded?.studentId || retakeTarget?.studentId || '').trim();
+    const fallbackName =
+      suggestedName.trim() ||
+      (rawSbd ? `HS SBD ${rawSbd}` : retakeTarget?.studentName || 'Học sinh (Lỗi)');
+    const imgData =
+      graded?.annotatedDataUrl ||
+      (rawSource ? createErrorFallbackImage(rawSource, 'LỖI / CHƯA CHẤM ĐƯỢC BÀI', errorReason) : undefined);
+    const suffix = uniqueSuffix || `ERR_${Math.random().toString(36).substring(2, 6)}`;
+    const codeRaw = (graded?.detectedExamCodeRaw || graded?.examCode || 'LỖI').replace(/\s+/g, '').slice(0, 24) || 'LỖI';
+
+    return {
+      id: retakeTarget?.id || `REC_${Date.now()}_${suffix}`,
+      timestamp: retakeTarget?.timestamp || new Date().toLocaleString('vi-VN'),
+      sessionId: activeSession?.id || retakeTarget?.sessionId || '',
+      sessionName: activeSession?.name || retakeTarget?.sessionName || '',
+      studentName: fallbackName,
+      studentId: rawSbd,
+      className: finalClass,
+      examCode: codeRaw,
+      scoreP1: 0,
+      scoreP2: 0,
+      scoreP3: (activeTemplate?.p3Count || 0) > 0 ? 0 : undefined,
+      scoreP4: (activeTemplate?.p4Count || 0) > 0 ? 0 : undefined,
+      totalScore: 0,
+      annotatedImgData: imgData,
+      breakdownP1: graded?.p1Results || [],
+      breakdownP2: graded?.p2Results || [],
+      breakdownP3: graded?.p3Results || [],
+      breakdownP4: graded?.p4Results || [],
+      syncedToCloud: false,
+      sheetFingerprint: graded?.sheetFingerprint,
+      gradingStatus: 'error',
+      gradingError: errorReason.slice(0, 500)
+    };
+  };
+
+  // Start Retake for a specific saved record directly from ScannerTab (review list or current camera result)
+  const handleStartLocalRetake = (rec: GradedRecord, openCameraImmediately: boolean = false) => {
+    setRetakeTargetState(rec);
+    setFailedCaptureDataUrl(null);
+    setFailedCaptureMessage(null);
+    setActiveSavedRecordId(rec.id);
+    activeSavedRecordIdRef.current = rec.id;
+    activeSavedTimestampRef.current = rec.timestamp;
+    lastSavedClassRef.current = rec.className || '';
+    if (rec.className) {
+      setClassNameInput(rec.className);
+      classNameInputRef.current = rec.className;
+    }
+    setStudentNameInput(rec.studentName || '');
+    setStudentIdInput(rec.studentId || '');
+    setSaveNotice(
+      isVi
+        ? `🎯 Chế độ chụp lại: "${rec.studentName}" — kết quả mới sẽ ghi đè đúng bài này.`
+        : `Retaking "${rec.studentName}" — new capture overwrites this record.`
+    );
+    if (openCameraImmediately) {
+      if (isCameraActive) {
+        resumeCameraScanning();
+        setCameraStatus(`🎯 Chụp lại "${rec.studentName}" — Đưa phiếu vào ngay ngắn`);
+      } else {
+        void startCamera();
+      }
+    } else {
+      void hydrateRecordToGradingResult(rec).then(res => setCurrentResult(res));
+    }
+  };
+
+  const handleRetakeCurrentCameraSheet = () => {
+    const savedId = activeSavedRecordIdRef.current;
+    const target =
+      (savedId
+        ? recentSavedSheetsRef.current.find(r => r.id === savedId) ||
+          recordsRef.current.find(r => r.id === savedId) ||
+          sessionReviewItemsRef.current.find(it => it.recordId === savedId)?.record
+        : null) || activeRetakeTargetRef.current;
+
+    if (target) {
+      setRetakeTargetState(target);
+      resumeCameraScanning();
+      setCameraStatus(`🎯 Chụp lại bài "${target.studentName}" — Đưa phiếu ngay ngắn vào khung`);
+      setCameraFeedback({
+        type: 'info',
+        title: `Đang chụp lại bài "${target.studentName}"`,
+        detail: 'Giữ phiếu thẳng và chờ camera chụp nét để ghi đè lại kết quả cũ.'
+      });
+    } else {
+      // Previous capture had an error & wasn't saved yet -> simply reset lock & rescan
+      resumeCameraScanning();
+      setCameraStatus('🎯 Chụp lại bài hiện tại — Giữ phiếu ngay ngắn trong khung');
+    }
+  };
+
   // Process raw image element / canvas for interactive preview
   const processImageSource = (
     src: HTMLImageElement | HTMLCanvasElement,
@@ -936,27 +1146,53 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
       return;
     }
     setIsProcessing(true);
+    setFailedCaptureDataUrl(null);
+    setFailedCaptureMessage(null);
     setProcessingMsg(isVi ? 'Đang phân tích 4 mốc định vị và nắn phẳng bài thi...' : 'Detecting 4 corners and warping...');
 
     setTimeout(() => {
       try {
         const graded = gradeImageElement(src, suggestedStudentName, hintExamCode);
-        if (!graded) return;
+        if (!graded) {
+          const errMsg = isVi
+            ? 'Không nhận diện được đủ 4 mốc góc đen trên phiếu (ảnh mờ, thiếu góc hoặc lệch).'
+            : 'Could not detect all 4 corner markers on sheet.';
+          const fallbackImg = createErrorFallbackImage(src, 'KHÔNG NHẬN DIỆN ĐƯỢC 4 MỐC GÓC', errMsg);
+          setFailedCaptureDataUrl(fallbackImg);
+          setFailedCaptureMessage(errMsg);
+          setFailedCaptureSuggestedName(suggestedStudentName);
+          playAudioFeedback('error', soundEnabled);
+          appToast(
+            isVi
+              ? 'Không nhận diện được 4 mốc góc! Bạn có thể lưu bài lỗi để chấm sau hoặc chụp lại.'
+              : '4 corner markers not found. Save as error sheet or retake.',
+            'error',
+            4500
+          );
+          return;
+        }
 
         pendingLiveCameraSaveRef.current = false;
         hasPendingValidationErrorRef.current = false;
 
         const hasExamErr = Boolean(graded.examCodeStatus && graded.examCodeStatus !== 'valid');
         const hasSbdErr = hasSbdValidationError(graded.sbdStatus);
+        const retakeTarget = activeRetakeTargetRef.current;
 
-        const matchedDuplicate =
-          !hasExamErr && existingSaved
+        const matchedDuplicate = retakeTarget
+          ? retakeTarget
+          : !hasExamErr && existingSaved
             ? recordsRef.current.find(r => r.id === existingSaved.id) || null
             : !hasExamErr
               ? findDuplicateInSession(graded)
               : null;
 
-        if (existingSaved) {
+        if (retakeTarget) {
+          setActiveSavedRecordId(retakeTarget.id);
+          activeSavedRecordIdRef.current = retakeTarget.id;
+          activeSavedTimestampRef.current = retakeTarget.timestamp;
+          lastSavedClassRef.current = retakeTarget.className || classNameInputRef.current.trim();
+        } else if (existingSaved) {
           setActiveSavedRecordId(existingSaved.id);
           activeSavedRecordIdRef.current = existingSaved.id;
           activeSavedTimestampRef.current = existingSaved.timestamp;
@@ -990,10 +1226,32 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
         setStudentNameInput(matchedDuplicate?.studentName || suggestedStudentName);
         setStudentIdInput(matchedDuplicate?.studentId || graded.studentId || '');
 
+        // Auto-save retake overwrite immediately if valid!
+        if (retakeTarget && !hasExamErr) {
+          const rebuilt = applyRetakeTargetMetadata(
+            buildRecordFromResult(graded, matchedDuplicate?.studentName || suggestedStudentName, 'RTK'),
+            retakeTarget
+          );
+          rebuilt.gradingStatus = 'ok';
+          rebuilt.gradingError = undefined;
+          recentSavedSheetsRef.current = recentSavedSheetsRef.current.some(r => r.id === rebuilt.id)
+            ? recentSavedSheetsRef.current.map(r => (r.id === rebuilt.id ? rebuilt : r))
+            : [rebuilt, ...recentSavedSheetsRef.current].slice(0, 120);
+          upsertSessionReviewItem(rebuilt, graded, true);
+          onSaveRecord(rebuilt);
+          setRetakeTargetState(null);
+          onClearRetakeTarget?.();
+          setSaveNotice(
+            isVi
+              ? `✅ Đã chụp chấm lại & cập nhật đè "${rebuilt.studentName}" (${rebuilt.totalScore.toFixed(2)}đ)!`
+              : `Retake saved (${rebuilt.totalScore.toFixed(2)})!`
+          );
+        }
+
         if (hasExamErr) {
           playAudioFeedback('error', soundEnabled);
           appToast(
-            graded.examCodeError || (isVi ? 'Lỗi nhận diện Mã đề! Vui lòng chọn lại mã đề.' : 'Invalid Exam Code!'),
+            graded.examCodeError || (isVi ? 'Lỗi nhận diện Mã đề! Vui lòng chọn lại mã đề hoặc lưu bài lỗi.' : 'Invalid Exam Code!'),
             'error',
             4500
           );
@@ -1104,8 +1362,17 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
     lastDetectedQuadRef.current = null;
     lastDetectedRawQuadRef.current = null;
     lastDuplicateWarnKeyRef.current = null;
+    resumedAtRef.current = Date.now();
+    setFailedCaptureDataUrl(null);
+    setFailedCaptureMessage(null);
     setCameraFeedback(null);
-    setCameraStatus(isVi ? 'Đưa bài tiếp theo vào khung...' : 'Place next sheet into frame...');
+    setCameraStatus(
+      activeRetakeTargetRef.current
+        ? `🎯 Chụp lại "${activeRetakeTargetRef.current.studentName}" — Giữ phiếu ngay ngắn trong khung...`
+        : isVi
+          ? 'Đưa bài tiếp theo vào khung...'
+          : 'Place next sheet into frame...'
+    );
   };
 
   // Stop Camera
@@ -1191,7 +1458,8 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
       studentName: finalName
     };
 
-    const duplicate = findDuplicateInSession(resForSave);
+    const retakeTarget = activeRetakeTargetRef.current;
+    const duplicate = retakeTarget ? null : findDuplicateInSession(resForSave);
     if (duplicate) {
       pendingLiveCameraSaveRef.current = false;
       hasPendingValidationErrorRef.current = false;
@@ -1209,14 +1477,24 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
       return;
     }
 
-    const record = buildRecordFromResult(
+    const baseRecord = buildRecordFromResult(
       resForSave,
       finalName,
       `CAM_${Math.random().toString(36).substring(2, 6)}`
     );
+    const record = applyRetakeTargetMetadata(baseRecord, retakeTarget);
+    record.gradingStatus = 'ok';
+    record.gradingError = undefined;
     record.sheetFingerprint = resForSave.sheetFingerprint;
-    recentSavedSheetsRef.current = [record, ...recentSavedSheetsRef.current].slice(0, 120);
+    recentSavedSheetsRef.current = recentSavedSheetsRef.current.some(r => r.id === record.id)
+      ? recentSavedSheetsRef.current.map(r => (r.id === record.id ? record : r))
+      : [record, ...recentSavedSheetsRef.current].slice(0, 120);
     onSaveRecord(record);
+
+    if (retakeTarget) {
+      setRetakeTargetState(null);
+      onClearRetakeTarget?.();
+    }
 
     pendingLiveCameraSaveRef.current = false;
     hasPendingValidationErrorRef.current = false;
@@ -1232,9 +1510,13 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
     const sbdDisplay = cleanedSbd ? `SBD ${cleanedSbd}` : record.studentName;
     setCameraFeedback({
       type: 'success',
-      title: isVi
-        ? `Đã xác nhận & lưu: ${res.totalScore.toFixed(2)}đ`
-        : `Confirmed & saved: ${res.totalScore.toFixed(2)}`,
+      title: retakeTarget
+        ? isVi
+          ? `Đã chụp lại & cập nhật: ${res.totalScore.toFixed(2)}đ`
+          : `Retaken & updated: ${res.totalScore.toFixed(2)}`
+        : isVi
+          ? `Đã xác nhận & lưu: ${res.totalScore.toFixed(2)}đ`
+          : `Confirmed & saved: ${res.totalScore.toFixed(2)}`,
       detail: `${sbdDisplay} • Mã ${res.examCode} — Đưa bài khác vào để tự quét tiếp`
     });
     setCameraStatus(`⏸ Đã lưu (${res.totalScore.toFixed(2)}đ) — Đưa bài khác vào để chấm tiếp`);
@@ -1254,18 +1536,39 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
       return;
     }
     try {
-      const targetClass = classNameInputRef.current.trim();
+      const retakeTarget = activeRetakeTargetRef.current;
+      const targetClass = retakeTarget?.className || classNameInputRef.current.trim();
       const existingCount = recordsRef.current.filter(
         r => r.sessionId === activeSession.id && (!targetClass || r.className === targetClass)
       ).length;
+      const suggestedLabel = retakeTarget?.studentName || `Học sinh #${existingCount + 1}`;
       const graded = gradeImageElement(
         snapCanvas,
-        `Học sinh #${existingCount + 1}`,
+        suggestedLabel,
         undefined,
         hintQuad,
         mode === 'auto'
       );
-      if (!graded) return;
+      if (!graded) {
+        if (mode === 'manual') {
+          const errMsg = 'Không nhận diện được đủ 4 mốc góc đen trên phiếu (ảnh mờ hoặc thiếu góc).';
+          const fallbackImg = createErrorFallbackImage(snapCanvas, 'KHÔNG NHẬN DIỆN ĐƯỢC 4 MỐC GÓC', errMsg);
+          setFailedCaptureDataUrl(fallbackImg);
+          setFailedCaptureMessage(errMsg);
+          setFailedCaptureSuggestedName(suggestedLabel);
+          setCameraFeedback({
+            type: 'error',
+            title: '❌ Chưa nhận diện được 4 mốc góc!',
+            detail: 'Bấm "Chụp lại" hoặc chọn "Lưu bài lỗi (chấm sau)" để giữ STT.'
+          });
+          setCameraStatus('⚠️ Không thấy đủ 4 mốc góc — Chỉnh phiếu hoặc lưu bài lỗi');
+          playAudioFeedback('error', soundEnabled);
+        }
+        return;
+      }
+
+      setFailedCaptureDataUrl(null);
+      setFailedCaptureMessage(null);
 
       if (graded.hasFilledSbd && graded.studentId) {
         graded.studentName = `HS SBD ${graded.studentId}`;
@@ -1285,14 +1588,16 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
 
         hasPendingValidationErrorRef.current = true;
         pendingLiveCameraSaveRef.current = true;
-        setActiveSavedRecordId(null);
-        activeSavedRecordIdRef.current = null;
-        activeSavedTimestampRef.current = null;
+        if (!retakeTarget) {
+          setActiveSavedRecordId(null);
+          activeSavedRecordIdRef.current = null;
+          activeSavedTimestampRef.current = null;
+        }
         setCurrentResult(graded);
         if (!hasExamErr && answerKeys[graded.examCode]) {
           setSelectedExamCode(graded.examCode);
         }
-        setStudentNameInput(graded.studentName);
+        setStudentNameInput(retakeTarget?.studentName || graded.studentName);
         setStudentIdInput(graded.studentId || '');
 
         const issues: string[] = [];
@@ -1311,14 +1616,14 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
         });
         setCameraStatus(
           hasExamErr
-            ? '🛑 Dừng quét: Lỗi Mã đề — Chọn lại mã đề bên dưới'
+            ? '🛑 Dừng quét: Lỗi Mã đề — Chọn lại mã đề, chụp lại hoặc lưu bài lỗi'
             : '⚠️ Dừng quét: Thiếu SBD — Nhập hoặc chạm vòng tô SBD'
         );
         playAudioFeedback(hasExamErr ? 'error' : 'warning', soundEnabled);
         return;
       }
 
-      const duplicate = findDuplicateInSession(graded);
+      const duplicate = retakeTarget ? null : findDuplicateInSession(graded);
       if (duplicate) {
         const dupKey = duplicate.id || duplicate.studentId || duplicate.sheetFingerprint || 'dup';
         const sbdLabel = duplicate.studentId ? `SBD ${duplicate.studentId}` : duplicate.studentName;
@@ -1332,7 +1637,7 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
           title: msgTitle,
           detail: msgDetail
         });
-        setCameraStatus(`⏸ Đã chấm (${duplicate.totalScore.toFixed(2)}đ) — Đưa bài mới để quét tiếp`);
+        setCameraStatus(`⏸ Đã chấm (${duplicate.totalScore.toFixed(2)}đ) — Đưa bài mới hoặc bấm Chụp lại bài này`);
 
         // Pause scanning & show graded result in viewfinder
         pausedQuadSignatureRef.current = signatureAtPause || null;
@@ -1361,16 +1666,26 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
         return;
       }
 
-      // New valid sheet -> Save automatically!
-      const record = buildRecordFromResult(
+      // New valid sheet or Retake overwrite -> Save automatically!
+      const baseRecord = buildRecordFromResult(
         graded,
         graded.studentName,
         `CAM_${Math.random().toString(36).substring(2, 6)}`
       );
+      const record = applyRetakeTargetMetadata(baseRecord, retakeTarget);
+      record.gradingStatus = 'ok';
+      record.gradingError = undefined;
       record.sheetFingerprint = graded.sheetFingerprint;
 
-      recentSavedSheetsRef.current = [record, ...recentSavedSheetsRef.current].slice(0, 120);
+      recentSavedSheetsRef.current = recentSavedSheetsRef.current.some(r => r.id === record.id)
+        ? recentSavedSheetsRef.current.map(r => (r.id === record.id ? record : r))
+        : [record, ...recentSavedSheetsRef.current].slice(0, 120);
       onSaveRecord(record);
+
+      if (retakeTarget) {
+        setRetakeTargetState(null);
+        onClearRetakeTarget?.();
+      }
 
       lastDuplicateWarnKeyRef.current = null;
       hasPendingValidationErrorRef.current = false;
@@ -1396,9 +1711,13 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
       const sbdDisplay = graded.hasFilledSbd && graded.studentId ? `SBD ${graded.studentId}` : record.studentName;
       setCameraFeedback({
         type: 'success',
-        title: isVi
-          ? `Đã chấm & lưu: ${graded.totalScore.toFixed(2)}đ`
-          : `Auto-graded & saved: ${graded.totalScore.toFixed(2)}`,
+        title: retakeTarget
+          ? isVi
+            ? `Đã chụp lại & cập nhật đè: ${graded.totalScore.toFixed(2)}đ`
+            : `Retaken & updated: ${graded.totalScore.toFixed(2)}`
+          : isVi
+            ? `Đã chấm & lưu: ${graded.totalScore.toFixed(2)}đ`
+            : `Auto-graded & saved: ${graded.totalScore.toFixed(2)}`,
         detail: `${sbdDisplay} • Mã ${graded.examCode} — Rút hoặc đưa bài khác vào để tự quét tiếp`
       });
       setCameraStatus(`⏸ Đã dừng quét (${graded.totalScore.toFixed(2)}đ) — Đưa bài khác vào để chấm tiếp`);
@@ -1458,7 +1777,7 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
           !hasPendingValidationErrorRef.current &&
           offCtx &&
           now - lastMarkerCheckTimeRef.current >= 240 &&
-          now - pausedAtRef.current >= 900
+          now - pausedAtRef.current >= 1400
         ) {
           lastMarkerCheckTimeRef.current = now;
           offCtx.drawImage(video, 0, 0, targetW, targetH);
@@ -1467,7 +1786,7 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
           if (!rawQuad) {
             sheetRemovedCountRef.current += 1;
             sheetChangedCountRef.current = 0;
-            if (sheetRemovedCountRef.current >= 2) {
+            if (sheetRemovedCountRef.current >= 3) {
               resumeCameraScanning();
             }
           } else {
@@ -1475,9 +1794,9 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
             if (pausedQuadSignatureRef.current) {
               const curSig = computeQuadContentSignature(offCtx, targetW, targetH, rawQuad);
               const mad = compareQuadSignatures(curSig, pausedQuadSignatureRef.current);
-              if (mad >= 16) {
+              if (mad >= 18) {
                 sheetChangedCountRef.current += 1;
-                if (sheetChangedCountRef.current >= 2) {
+                if (sheetChangedCountRef.current >= 3) {
                   resumeCameraScanning();
                 }
               } else {
@@ -1490,10 +1809,13 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
         return;
       }
 
-      // STATE 2: ACTIVE SCANNING — Detect 4 corners, draw overlay, and capture when steady
+      // STATE 2: ACTIVE SCANNING — Detect 4 corners, draw overlay, and capture when genuinely steady
       const ctx = canvas.getContext('2d');
       if (ctx) {
         ctx.clearRect(0, 0, vw, vh);
+        const cooldownElapsed = now - lastAutoCaptureAtRef.current >= 2200;
+        const resumeGraceElapsed = now - resumedAtRef.current >= 650;
+        const readyForStability = cooldownElapsed && resumeGraceElapsed;
 
         // Throttle marker detection to ~9 FPS (every 110ms)
         if (offCtx && now - lastMarkerCheckTimeRef.current >= 110) {
@@ -1511,20 +1833,20 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
             };
 
             const prevPts = prevQuadRef.current;
-            if (prevPts && prevPts.length === 4) {
+            if (readyForStability && prevPts && prevPts.length === 4) {
               const maxDelta = Math.max(
                 Math.hypot(rawQuad[0].x - prevPts[0].x, rawQuad[0].y - prevPts[0].y),
                 Math.hypot(rawQuad[1].x - prevPts[1].x, rawQuad[1].y - prevPts[1].y),
                 Math.hypot(rawQuad[2].x - prevPts[2].x, rawQuad[2].y - prevPts[2].y),
                 Math.hypot(rawQuad[3].x - prevPts[3].x, rawQuad[3].y - prevPts[3].y)
               );
-              if (maxDelta < 24) {
+              if (maxDelta < 12) {
                 stableQuadCountRef.current += 1;
               } else {
                 stableQuadCountRef.current = 1;
               }
             } else {
-              stableQuadCountRef.current = 1;
+              stableQuadCountRef.current = readyForStability ? 1 : 0;
             }
             prevQuadRef.current = rawQuad.map(p => ({ x: p.x, y: p.y }));
             lastNoQuadAtRef.current = 0;
@@ -1564,10 +1886,9 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
             ctx.stroke();
           });
 
-          const cooldownElapsed = now - lastAutoCaptureAtRef.current >= 1200;
           if (autoCaptureEnabledRef.current) {
-            // 2 consecutive steady checks (~220ms) -> instant crisp capture & grade
-            if (stableQuadCountRef.current >= 2 && cooldownElapsed && !isLiveCapturingRef.current) {
+            // 6 consecutive steady checks (< 12px jitter, ~700ms) after settle -> crisp, blur-free capture
+            if (stableQuadCountRef.current >= 6 && readyForStability && !isLiveCapturingRef.current) {
               isLiveCapturingRef.current = true;
               lastAutoCaptureAtRef.current = now;
               stableQuadCountRef.current = 0;
@@ -1597,8 +1918,10 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
                 liveLoopHandlerRef.current(snapCanvas, 'auto', fullResQuad, signatureAtPause);
               }
               isLiveCapturingRef.current = false;
-            } else if (cooldownElapsed) {
-              setCameraStatus(`🟢 Đã bắt 4 góc — Đang lấy nét (${Math.min(stableQuadCountRef.current, 2)}/2)...`);
+            } else if (!readyForStability) {
+              setCameraStatus('⏳ Đang ổn định khung hình — Căn phiếu ngay ngắn...');
+            } else {
+              setCameraStatus(`🟢 Giữ yên phiếu để lấy nét (${Math.min(stableQuadCountRef.current, 6)}/6)...`);
             }
           } else {
             setCameraStatus('🟢 Đã bắt 4 góc đen! Nhấn Chụp để chấm');
@@ -1682,15 +2005,13 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
     }
   };
 
-  // Multi-page PDF & Image File Upload Handler (supports multiple PDFs at once & appending)
-  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>, appendMode = false) => {
+  // Shared Multi-page PDF & Image File Processor (used by both Local Upload and Google Drive Picker)
+  const processExamFiles = async (files: File[], appendMode = false) => {
     if (!canGrade) {
-      e.target.value = '';
       onRequireAuth?.();
       return;
     }
     stopCamera();
-    const files = Array.from(e.target.files || []);
     if (files.length === 0) return;
 
     setIsProcessing(true);
@@ -1767,11 +2088,17 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
       appAlert(isVi ? `Lỗi khi đọc file: ${err?.message || err}` : `Error reading file: ${err?.message || err}`, 'error');
     } finally {
       setIsProcessing(false);
-      // Reset input element so re-uploading the same file triggers onChange
-      if (e.target) {
-        e.target.value = '';
-      }
     }
+  };
+
+  // Multi-page PDF & Image File Upload Handler (supports multiple PDFs at once & appending)
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>, appendMode = false) => {
+    const files = Array.from(e.target.files || []);
+    if (e.target) {
+      e.target.value = '';
+    }
+    if (files.length === 0) return;
+    await processExamFiles(files, appendMode);
   };
 
   const loadBatchItem = (idx: number, queue = batchQueue) => {
@@ -1836,8 +2163,8 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
 
     const codeCounts: Record<string, number> = {};
     let gradedCount = 0;
-    let failedCount = 0;
-    const examErrorPages: number[] = [];
+    let errorSavedCount = 0;
+    const errorPages: number[] = [];
     const sbdWarningPages: number[] = [];
     const targetClass = classNameInputRef.current.trim() || 'Chưa rõ lớp';
 
@@ -1860,14 +2187,54 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
           image.src = item.dataUrl;
         });
 
+        const existingBatchSaved = batchSavedMapRef.current[i];
+
         if (!img) {
-          failedCount++;
+          const errRec = buildErrorRecord({
+            suggestedName: item.name,
+            errorReason: `Không đọc được ảnh trang ${i + 1} (${item.name}).`,
+            rawSource: null,
+            uniqueSuffix: `BERR_${i}`,
+            retakeTarget:
+              existingBatchSaved && existingBatchSaved.className.trim().toLowerCase() === targetClass.toLowerCase()
+                ? recordsRef.current.find(r => r.id === existingBatchSaved.id) || null
+                : null
+          });
+          errRec.className = targetClass;
+          batchSavedMapRef.current[i] = { id: errRec.id, timestamp: errRec.timestamp, className: errRec.className };
+          recentSavedSheetsRef.current = recentSavedSheetsRef.current.some(r => r.id === errRec.id)
+            ? recentSavedSheetsRef.current.map(r => (r.id === errRec.id ? errRec : r))
+            : [errRec, ...recentSavedSheetsRef.current].slice(0, 120);
+          upsertSessionReviewItem(errRec, undefined, false);
+          onSaveRecord(errRec);
+          errorSavedCount++;
+          errorPages.push(i + 1);
+          await new Promise((r) => setTimeout(r, 20));
           continue;
         }
 
         const graded = gradeImageElement(img, item.name, item.hintExamCode);
         if (!graded) {
-          failedCount++;
+          const errRec = buildErrorRecord({
+            suggestedName: item.name,
+            errorReason: `Trang ${i + 1}: Không nhận diện được đủ 4 mốc góc đen trên phiếu.`,
+            rawSource: img,
+            uniqueSuffix: `BMK_${i}`,
+            retakeTarget:
+              existingBatchSaved && existingBatchSaved.className.trim().toLowerCase() === targetClass.toLowerCase()
+                ? recordsRef.current.find(r => r.id === existingBatchSaved.id) || null
+                : null
+          });
+          errRec.className = targetClass;
+          batchSavedMapRef.current[i] = { id: errRec.id, timestamp: errRec.timestamp, className: errRec.className };
+          recentSavedSheetsRef.current = recentSavedSheetsRef.current.some(r => r.id === errRec.id)
+            ? recentSavedSheetsRef.current.map(r => (r.id === errRec.id ? errRec : r))
+            : [errRec, ...recentSavedSheetsRef.current].slice(0, 120);
+          upsertSessionReviewItem(errRec, undefined, false);
+          onSaveRecord(errRec);
+          errorSavedCount++;
+          errorPages.push(i + 1);
+          await new Promise((r) => setTimeout(r, 20));
           continue;
         }
 
@@ -1882,9 +2249,29 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
         }
         setStudentIdInput(graded.studentId || '');
 
-        // Skip auto-saving pages with invalid/missing Exam Code so wrong scores never enter Sổ Điểm
+        // Save errored exam-code sheets with gradingStatus: 'error' at their exact position instead of skipping!
         if (hasExamErr) {
-          examErrorPages.push(i + 1);
+          const errReason =
+            graded.examCodeError || `Trang ${i + 1}: Không nhận diện được Mã đề hợp lệ.`;
+          const errRec = buildErrorRecord({
+            suggestedName: item.name,
+            errorReason: errReason,
+            graded,
+            uniqueSuffix: `BEX_${i}`,
+            retakeTarget:
+              existingBatchSaved && existingBatchSaved.className.trim().toLowerCase() === targetClass.toLowerCase()
+                ? recordsRef.current.find(r => r.id === existingBatchSaved.id) || null
+                : null
+          });
+          errRec.className = targetClass;
+          batchSavedMapRef.current[i] = { id: errRec.id, timestamp: errRec.timestamp, className: errRec.className };
+          recentSavedSheetsRef.current = recentSavedSheetsRef.current.some(r => r.id === errRec.id)
+            ? recentSavedSheetsRef.current.map(r => (r.id === errRec.id ? errRec : r))
+            : [errRec, ...recentSavedSheetsRef.current].slice(0, 120);
+          upsertSessionReviewItem(errRec, graded, false);
+          onSaveRecord(errRec);
+          errorSavedCount++;
+          errorPages.push(i + 1);
           await new Promise((r) => setTimeout(r, 20));
           continue;
         }
@@ -1893,7 +2280,6 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
           sbdWarningPages.push(i + 1);
         }
 
-        const existingBatchSaved = batchSavedMapRef.current[i];
         const existingDup = existingBatchSaved ? null : findDuplicateInSession(graded);
         const record = buildRecordFromResult(graded, item.name, `${i}_${Math.random().toString(36).substring(2, 5)}`);
         if (existingBatchSaved && existingBatchSaved.className.trim().toLowerCase() === targetClass.toLowerCase()) {
@@ -1904,6 +2290,8 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
           record.timestamp = existingDup.timestamp;
         }
         record.className = targetClass;
+        record.gradingStatus = 'ok';
+        record.gradingError = undefined;
         batchSavedMapRef.current[i] = {
           id: record.id,
           timestamp: record.timestamp,
@@ -1916,6 +2304,7 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
         activeSavedRecordIdRef.current = record.id;
         activeSavedTimestampRef.current = record.timestamp;
         lastSavedClassRef.current = record.className;
+        upsertSessionReviewItem(record, graded, false);
         onSaveRecord(record);
 
         gradedCount++;
@@ -1931,9 +2320,9 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
         .join(' • ');
 
       const issueParts: string[] = [];
-      if (examErrorPages.length > 0) {
+      if (errorPages.length > 0) {
         issueParts.push(
-          `⚠️ Chưa lưu ${examErrorPages.length} bài lỗi/chưa tô Mã đề (trang ${examErrorPages.join(', ')})`
+          `⚠️ Đã lưu ${errorSavedCount} bài ở trạng thái LỖI để giữ đúng STT (trang ${errorPages.join(', ')}) — xem/chụp lại trong Sổ Điểm`
         );
       }
       if (sbdWarningPages.length > 0) {
@@ -1942,15 +2331,16 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
         );
       }
 
+      const totalProcessed = gradedCount + errorSavedCount;
       setBatchSummary(
         isVi
-          ? `Đã chấm & lưu ${gradedCount}/${batchQueue.length} bài${breakdownText ? ` (${breakdownText})` : ''}${failedCount > 0 ? ` • Lỗi ${failedCount} trang` : ''}${issueParts.length > 0 ? ` • ${issueParts.join(' • ')}` : ''}.`
-          : `Graded & saved ${gradedCount}/${batchQueue.length} sheets${breakdownText ? ` (${breakdownText})` : ''}.`
+          ? `Đã lưu đủ ${totalProcessed}/${batchQueue.length} bài (đạt: ${gradedCount}${breakdownText ? ` • ${breakdownText}` : ''})${issueParts.length > 0 ? ` • ${issueParts.join(' • ')}` : ''}.`
+          : `Saved ${totalProcessed}/${batchQueue.length} sheets (${gradedCount} graded, ${errorSavedCount} flagged error).`
       );
 
-      if (examErrorPages.length > 0) {
+      if (errorPages.length > 0) {
         playAudioFeedback('error', soundEnabled);
-        loadBatchItem(examErrorPages[0] - 1);
+        loadBatchItem(errorPages[0] - 1);
       } else if (sbdWarningPages.length > 0) {
         playAudioFeedback('warning', soundEnabled);
         loadBatchItem(sbdWarningPages[0] - 1);
@@ -1974,6 +2364,7 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
     const finalStudentName = (overrides?.studentName ?? studentNameInput).trim() || res.studentName || 'Học sinh';
     const finalStudentId = (overrides?.studentId ?? studentIdInput).trim() || res.studentId || '';
     const finalClass = (overrides?.className ?? classNameInputRef.current).trim() || 'Chưa rõ lớp';
+    const hasExamErr = Boolean(res.examCodeStatus && res.examCodeStatus !== 'valid');
 
     const updatedRecord: GradedRecord = {
       id: existingId,
@@ -1984,18 +2375,20 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
       studentId: finalStudentId,
       className: finalClass,
       examCode: res.examCode,
-      scoreP1: res.scoreP1,
-      scoreP2: res.scoreP2,
-      scoreP3: res.scoreP3,
-      scoreP4: res.scoreP4,
-      totalScore: res.totalScore,
+      scoreP1: hasExamErr ? 0 : res.scoreP1,
+      scoreP2: hasExamErr ? 0 : res.scoreP2,
+      scoreP3: hasExamErr ? undefined : res.scoreP3,
+      scoreP4: hasExamErr ? undefined : res.scoreP4,
+      totalScore: hasExamErr ? 0 : res.totalScore,
       annotatedImgData: res.annotatedDataUrl,
       breakdownP1: res.p1Results,
       breakdownP2: res.p2Results,
       breakdownP3: res.p3Results,
       breakdownP4: res.p4Results,
       syncedToCloud: false,
-      sheetFingerprint: res.sheetFingerprint
+      sheetFingerprint: res.sheetFingerprint,
+      gradingStatus: hasExamErr ? 'error' : 'ok',
+      gradingError: hasExamErr ? (res.examCodeError || 'Mã đề không hợp lệ') : undefined
     };
 
     recentSavedSheetsRef.current = recentSavedSheetsRef.current.some(r => r.id === existingId)
@@ -2010,7 +2403,94 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
     onSaveRecord(updatedRecord);
   };
 
-  // Save current record to class roster (blocks invalid Exam Code, warns on missing SBD)
+  // Explicit helper to save the current failed/unrecognized sheet into Sổ Điểm with gradingStatus: 'error'
+  const handleSaveAsErrorRecord = async (overrideReason?: string): Promise<boolean> => {
+    if (!canGrade) {
+      onRequireAuth?.();
+      return false;
+    }
+    if (!activeSession) return false;
+    if (!requireClassName()) return false;
+
+    const retakeTarget = activeRetakeTargetRef.current;
+    const reason =
+      overrideReason ||
+      failedCaptureMessage ||
+      currentResult?.examCodeError ||
+      'Không nhận diện được Mã đề hoặc thiếu 4 mốc góc.';
+
+    const suggested =
+      studentNameInput.trim() ||
+      retakeTarget?.studentName ||
+      failedCaptureSuggestedName ||
+      currentResult?.studentName ||
+      `Học sinh (Lỗi)`;
+
+    const errRecord = buildErrorRecord({
+      suggestedName: suggested,
+      errorReason: reason,
+      graded: currentResult,
+      retakeTarget:
+        retakeTarget ||
+        (activeSavedRecordIdRef.current
+          ? recordsRef.current.find(r => r.id === activeSavedRecordIdRef.current) || null
+          : null)
+    });
+    if (!errRecord.annotatedImgData && failedCaptureDataUrl) {
+      errRecord.annotatedImgData = failedCaptureDataUrl;
+    }
+
+    recentSavedSheetsRef.current = recentSavedSheetsRef.current.some(r => r.id === errRecord.id)
+      ? recentSavedSheetsRef.current.map(r => (r.id === errRecord.id ? errRecord : r))
+      : [errRecord, ...recentSavedSheetsRef.current].slice(0, 120);
+
+    setActiveSavedRecordId(errRecord.id);
+    activeSavedRecordIdRef.current = errRecord.id;
+    activeSavedTimestampRef.current = errRecord.timestamp;
+    lastSavedClassRef.current = errRecord.className;
+    if (batchQueue.length > 0) {
+      batchSavedMapRef.current[batchIdx] = {
+        id: errRecord.id,
+        timestamp: errRecord.timestamp,
+        className: errRecord.className
+      };
+    }
+
+    upsertSessionReviewItem(errRecord, currentResult || undefined, true);
+    onSaveRecord(errRecord);
+
+    if (retakeTarget) {
+      setRetakeTargetState(null);
+      onClearRetakeTarget?.();
+    }
+    setFailedCaptureDataUrl(null);
+    setFailedCaptureMessage(null);
+    pendingLiveCameraSaveRef.current = false;
+    hasPendingValidationErrorRef.current = false;
+
+    setSaveNotice(
+      isVi
+        ? `⚠️ Đã lưu "${errRecord.studentName}" ở trạng thái LỖI vào Sổ Điểm (giữ nguyên vị trí STT để chụp lại hoặc phúc khảo sau).`
+        : `Saved "${errRecord.studentName}" as error record.`
+    );
+    appToast(
+      isVi ? 'Đã lưu bài lỗi vào Sổ Điểm để kiểm tra sau!' : 'Saved error record to roster.',
+      'warning',
+      3500
+    );
+
+    if (isCameraActive) {
+      setCameraFeedback({
+        type: 'warning',
+        title: '⚠️ Đã lưu bài lỗi vào Sổ Điểm!',
+        detail: `${errRecord.studentName} • Đưa bài tiếp theo vào để chấm tiếp`
+      });
+      setCameraStatus('⏸ Đã lưu bài lỗi — Đưa bài khác vào để quét tiếp');
+    }
+    return true;
+  };
+
+  // Save current record to class roster (allows explicit save as error record when Exam Code invalid, warns on missing SBD)
   const handleSaveCurrent = async (options?: { skipSbdConfirm?: boolean }): Promise<boolean> => {
     if (!canGrade) {
       onRequireAuth?.();
@@ -2021,13 +2501,18 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
 
     if (currentResult.examCodeStatus && currentResult.examCodeStatus !== 'valid') {
       playAudioFeedback('error', soundEnabled);
-      await appAlert(
-        isVi
-          ? `${currentResult.examCodeError || 'Mã đề không hợp lệ hoặc học sinh chưa tô Mã đề!'}\n\nVui lòng chọn lại đúng Mã đề (hoặc chạm trực tiếp vào các vòng tô Mã đề trên ảnh) để chấm lại trước khi lưu vào Sổ Điểm.`
-          : 'Invalid or missing Exam Code! Please select a valid exam code before saving.',
-        'error',
-        isVi ? 'Không thể lưu — Lỗi Mã đề' : 'Exam Code Error'
-      );
+      const saveAsError = await appConfirm({
+        title: isVi ? 'Lỗi nhận diện Mã đề' : 'Exam Code Error',
+        message: isVi
+          ? `${currentResult.examCodeError || 'Mã đề không hợp lệ hoặc học sinh chưa tô Mã đề!'}\n\nBạn có muốn lưu bài này ở trạng thái "Lỗi / Chưa chấm" vào Sổ Điểm để giữ đúng số lượng & thứ tự bài (sau đó chụp lại hoặc phúc khảo) không?`
+          : 'Invalid or missing Exam Code! Save as an Error record to preserve sheet count & order?',
+        confirmLabel: isVi ? 'Lưu bài lỗi (chấm sau)' : 'Save Error Sheet',
+        cancelLabel: isVi ? 'Quay lại chọn Mã đề' : 'Pick Exam Code',
+        tone: 'warning'
+      });
+      if (saveAsError) {
+        return await handleSaveAsErrorRecord(currentResult.examCodeError);
+      }
       return false;
     }
 
@@ -2049,17 +2534,22 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
       if (!ok) return false;
     }
 
+    const retakeTarget = activeRetakeTargetRef.current;
     const finalStudentName = studentNameInput.trim() || currentResult.studentName || 'Học sinh';
-    const finalClass = classNameInputRef.current.trim() || 'Chưa rõ lớp';
-    const matchedExisting = activeSavedRecordIdRef.current
-      ? null
-      : findDuplicateInSession(currentResult);
-    const wasAlreadySaved = Boolean(activeSavedRecordIdRef.current || matchedExisting);
+    const finalClass = retakeTarget?.className || classNameInputRef.current.trim() || 'Chưa rõ lớp';
+    const matchedExisting = retakeTarget
+      ? retakeTarget
+      : activeSavedRecordIdRef.current
+        ? null
+        : findDuplicateInSession(currentResult);
+    const wasAlreadySaved = Boolean(retakeTarget || activeSavedRecordIdRef.current || matchedExisting);
     const recordId =
+      retakeTarget?.id ||
       activeSavedRecordIdRef.current ||
       matchedExisting?.id ||
       'REC_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6);
     const timestamp =
+      retakeTarget?.timestamp ||
       activeSavedTimestampRef.current ||
       matchedExisting?.timestamp ||
       new Date().toLocaleString('vi-VN');
@@ -2084,8 +2574,15 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
       breakdownP3: currentResult.p3Results,
       breakdownP4: currentResult.p4Results,
       syncedToCloud: false,
-      sheetFingerprint: currentResult.sheetFingerprint
+      sheetFingerprint: currentResult.sheetFingerprint,
+      gradingStatus: 'ok',
+      gradingError: undefined
     };
+
+    if (retakeTarget) {
+      setRetakeTargetState(null);
+      onClearRetakeTarget?.();
+    }
 
     pendingLiveCameraSaveRef.current = false;
     hasPendingValidationErrorRef.current = false;
@@ -3089,9 +3586,18 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
                   Mã {code}
                 </button>
               ))}
+              <button
+                type="button"
+                onClick={() => void handleSaveAsErrorRecord(currentResult.examCodeError)}
+                className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold border border-white/20 shadow-sm inline-flex items-center gap-1 transition"
+                title="Lưu bài này ở trạng thái Lỗi để không mất thứ tự & số lượng bài, sau đó chụp lại hoặc phúc khảo"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>Lưu bài lỗi (chấm sau)</span>
+              </button>
             </div>
             <p className={`text-[10px] ${isDark ? 'text-rose-200/90' : 'text-rose-700'}`}>
-              Mẹo: Hoặc chạm trực tiếp vào các vòng số 0–9 ở cột <strong>MÃ ĐỀ</strong> trên ảnh để đánh dấu lại vòng tô.
+              Mẹo: Chọn mã đề ở trên, chạm trực tiếp vào vòng số 0–9 ở cột <strong>MÃ ĐỀ</strong>, hoặc bấm <strong>Chụp lại bài này</strong> / <strong>Lưu bài lỗi</strong>.
             </p>
           </div>
         )}
@@ -4183,10 +4689,23 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
                         ? 'bg-slate-100 text-slate-400 border-slate-300'
                         : 'bg-white hover:bg-indigo-50 text-indigo-800 border-indigo-300'
                     }`}
-                    title={!isCurrentTemplateConfigured ? 'Cần cài đặt đáp án trước khi tải ảnh / PDF' : 'Tải ảnh hoặc file PDF scan cả lớp từ máy photocopy'}
+                    title={!isCurrentTemplateConfigured ? 'Cần cài đặt đáp án trước khi tải ảnh / PDF' : 'Tải ảnh hoặc file PDF scan cả lớp từ máy tính'}
                   >
                     <Upload className="w-4 h-4 text-indigo-600" />
-                    <span>Tải Ảnh / PDF Lớp</span>
+                    <span>Tải Ảnh / PDF</span>
+                  </button>
+
+                  <button
+                    onClick={() => void triggerProtectedDrivePicker(false)}
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-bold rounded-xl border transition whitespace-nowrap ${
+                      !isCurrentTemplateConfigured
+                        ? 'bg-slate-100 text-slate-400 border-slate-300'
+                        : 'bg-blue-50 hover:bg-blue-100 text-blue-800 border-blue-300'
+                    }`}
+                    title={!isCurrentTemplateConfigured ? 'Cần cài đặt đáp án trước khi mở từ Google Drive' : 'Mở trực tiếp file PDF hoặc ảnh bài thi từ Google Drive'}
+                  >
+                    <Cloud className="w-4 h-4 text-blue-600" />
+                    <span>Mở từ Drive</span>
                   </button>
 
                   {classNameInput.trim() && (
@@ -4290,6 +4809,111 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
         )}
       </div>
 
+      {/* Active Retake Target Banner */}
+      {activeRetakeTarget && (
+        <div className="p-3 bg-indigo-50 border-2 border-indigo-400 rounded-xl flex flex-wrap items-center justify-between gap-2.5 text-xs shadow-xs">
+          <div className="flex items-start gap-2.5 min-w-0 flex-1">
+            <div className="w-8 h-8 rounded-lg bg-indigo-600 text-white flex items-center justify-center flex-shrink-0">
+              <Camera className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="font-extrabold text-indigo-950 flex items-center gap-1.5 flex-wrap">
+                <span>Đang chụp chấm lại cho: {activeRetakeTarget.studentName}</span>
+                {activeRetakeTarget.className && (
+                  <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 font-bold text-[11px]">
+                    Lớp {activeRetakeTarget.className}
+                  </span>
+                )}
+                {activeRetakeTarget.gradingStatus === 'error' && (
+                  <span className="px-1.5 py-0.5 rounded bg-rose-600 text-white font-bold text-[10px]">
+                    Bài lỗi
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-indigo-800 mt-0.5">
+                Bật Camera, chụp ảnh hoặc tải lại ảnh bài thi — kết quả mới sẽ ghi đè vào đúng vị trí bài này trong Sổ Điểm.
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+            {!isCameraActive && (
+              <button
+                type="button"
+                onClick={startCamera}
+                className="px-2.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-lg text-[11px] inline-flex items-center gap-1 shadow-2xs transition"
+              >
+                <Camera className="w-3.5 h-3.5" />
+                <span>Soi Camera</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => triggerProtectedFilePicker(cameraNativeInputRef)}
+              className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg text-[11px] inline-flex items-center gap-1 shadow-2xs transition"
+            >
+              <Camera className="w-3.5 h-3.5" />
+              <span>Chụp Ảnh Máy</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setRetakeTargetState(null);
+                onClearRetakeTarget?.();
+                setSaveNotice(null);
+              }}
+              className="px-2.5 py-1.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 font-bold rounded-lg text-[11px] transition"
+            >
+              Hủy chụp lại
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Unrecognized / Failed 4-corner Capture Banner (allows saving error sheet OR retaking) */}
+      {failedCaptureDataUrl && (
+        <div className="p-3 bg-rose-50 border-2 border-rose-400 rounded-xl space-y-2.5 text-xs shadow-xs">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="flex items-start gap-2 min-w-0">
+              <AlertTriangle className="w-5 h-5 text-rose-600 flex-shrink-0 mt-0.5" />
+              <div>
+                <div className="font-extrabold text-rose-950">
+                  Không nhận diện được 4 mốc góc để chấm tự động
+                </div>
+                <p className="text-[11px] text-rose-800 mt-0.5">
+                  {failedCaptureMessage || 'Ảnh bị mờ, thiếu góc hoặc lệch.'}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <button
+                type="button"
+                onClick={() => void handleSaveAsErrorRecord(failedCaptureMessage || undefined)}
+                className="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white font-extrabold rounded-lg text-xs inline-flex items-center gap-1.5 shadow-xs transition"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>Lưu bài lỗi vào Sổ Điểm (chấm sau)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setFailedCaptureDataUrl(null);
+                  setFailedCaptureMessage(null);
+                  if (isCameraActive) {
+                    resumeCameraScanning();
+                  } else {
+                    triggerProtectedFilePicker(cameraNativeInputRef);
+                  }
+                }}
+                className="px-3 py-1.5 bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 font-bold rounded-lg text-xs inline-flex items-center gap-1.5 transition"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Chụp lại ảnh khác</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Live & Active-Class Session Review Bar (visible when camera stopped so teacher can inspect/regrade ALL graded papers in current class) */}
       {!isCameraActive && batchQueue.length === 0 && sessionReviewItems.length > 0 && (
         <div className="p-2.5 sm:p-3 bg-emerald-50/80 border border-emerald-200 rounded-xl space-y-2 text-xs">
@@ -4298,11 +4922,11 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
               <CheckCircle className="w-4 h-4 text-emerald-600 flex-shrink-0" />
               <span className="font-extrabold text-emerald-950">
                 {isVi
-                  ? `Phúc khảo phiên chấm Lớp ${classNameInput.trim() || ''} (${sessionReviewItems.length} bài đã chấm)`
+                  ? `Phúc khảo phiên chấm Lớp ${classNameInput.trim() || ''} (${sessionReviewItems.length} bài)`
                   : `Session Review (${sessionReviewItems.length} graded)`}
               </span>
               <span className="text-[11px] text-emerald-700 hidden sm:inline">
-                • Bấm vào từng bài để xem &amp; sửa đáp án trực tiếp
+                • Bấm vào từng bài để xem/sửa hoặc bấm biểu tượng máy ảnh để chụp chấm lại
               </span>
             </div>
             <div className="flex items-center gap-1.5 flex-wrap">
@@ -4328,37 +4952,68 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
           <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
             {sessionReviewItems.map((item, idx) => {
               const isSelected = idx === activeReviewIdx && activeSavedRecordId === item.recordId;
+              const isItemError = item.record?.gradingStatus === 'error';
               return (
-                <button
+                <div
                   key={item.recordId}
-                  type="button"
-                  onClick={() => void loadSessionReviewItem(idx)}
-                  className={`flex-shrink-0 px-2.5 py-1.5 rounded-lg border text-left transition flex items-center gap-1.5 ${
-                    isSelected
-                      ? 'bg-indigo-600 text-white border-indigo-700 shadow-sm'
-                      : 'bg-white hover:bg-indigo-50 text-slate-800 border-emerald-200'
+                  className={`flex-shrink-0 rounded-lg border transition flex items-center ${
+                    isItemError
+                      ? isSelected
+                        ? 'bg-rose-700 text-white border-rose-800 shadow-sm'
+                        : 'bg-rose-50 text-rose-900 border-rose-300'
+                      : isSelected
+                        ? 'bg-indigo-600 text-white border-indigo-700 shadow-sm'
+                        : 'bg-white hover:bg-indigo-50 text-slate-800 border-emerald-200'
                   }`}
                 >
-                  <span
-                    className={`text-[10px] font-black px-1.5 py-0.5 rounded ${
-                      isSelected ? 'bg-indigo-500 text-white' : 'bg-slate-100 text-slate-600'
-                    }`}
+                  <button
+                    type="button"
+                    onClick={() => void loadSessionReviewItem(idx)}
+                    className="px-2.5 py-1.5 text-left flex items-center gap-1.5"
                   >
-                    #{idx + 1}
-                  </span>
-                  <span className="font-bold text-[11px] max-w-[120px] truncate">
-                    {item.studentId ? `SBD ${item.studentId}` : item.studentName}
-                  </span>
-                  <span
-                    className={`text-[10px] font-bold px-1.5 py-0.5 rounded tabular-nums ${
+                    <span
+                      className={`text-[10px] font-black px-1.5 py-0.5 rounded ${
+                        isSelected
+                          ? 'bg-black/20 text-white'
+                          : isItemError
+                            ? 'bg-rose-200 text-rose-900'
+                            : 'bg-slate-100 text-slate-600'
+                      }`}
+                    >
+                      #{idx + 1}
+                    </span>
+                    <span className="font-bold text-[11px] max-w-[120px] truncate">
+                      {item.studentId ? `SBD ${item.studentId}` : item.studentName}
+                    </span>
+                    <span
+                      className={`text-[10px] font-bold px-1.5 py-0.5 rounded tabular-nums ${
+                        isItemError
+                          ? isSelected
+                            ? 'bg-rose-900/40 text-white'
+                            : 'bg-rose-600 text-white'
+                          : isSelected
+                            ? 'bg-emerald-400/25 text-emerald-100'
+                            : 'bg-emerald-100 text-emerald-800'
+                      }`}
+                    >
+                      {isItemError ? 'LỖI' : `${item.totalScore.toFixed(2)}đ`}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleStartLocalRetake(item.record, false)}
+                    title={`Chọn chụp/chấm lại bài #${idx + 1} (${item.studentName})`}
+                    className={`pr-2 pl-1 py-1.5 border-l transition ${
                       isSelected
-                        ? 'bg-emerald-400/25 text-emerald-100'
-                        : 'bg-emerald-100 text-emerald-800'
+                        ? 'border-white/25 text-white hover:text-amber-200'
+                        : isItemError
+                          ? 'border-rose-300 text-rose-700 hover:text-rose-900'
+                          : 'border-slate-200 text-slate-500 hover:text-indigo-700'
                     }`}
                   >
-                    {item.totalScore.toFixed(2)}đ
-                  </span>
-                </button>
+                    <Camera className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               );
             })}
           </div>
@@ -4383,10 +5038,19 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
                   onClick={() => triggerProtectedFilePicker(appendFileInputRef)}
                   disabled={isBatchRunning || isProcessing}
                   className="px-2.5 py-1 bg-white hover:bg-indigo-100 text-indigo-700 font-bold border border-indigo-200 rounded-lg text-xs transition flex items-center gap-1 disabled:opacity-50"
-                  title="Thêm file PDF hoặc ảnh khác vào hàng đợi hiện tại"
+                  title="Thêm file PDF hoặc ảnh từ máy vào hàng đợi hiện tại"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  <span>Thêm PDF/Ảnh</span>
+                  <span>Thêm từ máy</span>
+                </button>
+                <button
+                  onClick={() => void triggerProtectedDrivePicker(true)}
+                  disabled={isBatchRunning || isProcessing}
+                  className="px-2.5 py-1 bg-blue-50 hover:bg-blue-100 text-blue-700 font-bold border border-blue-200 rounded-lg text-xs transition flex items-center gap-1 disabled:opacity-50"
+                  title="Thêm file PDF hoặc ảnh từ Google Drive vào hàng đợi hiện tại"
+                >
+                  <Cloud className="w-3.5 h-3.5" />
+                  <span>Thêm từ Drive</span>
                 </button>
                 {!isBatchRunning ? (
                   <button
@@ -4718,6 +5382,13 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
                     <Upload className="w-3.5 h-3.5" />
                     <span>Tải tệp</span>
                   </button>
+                  <button
+                    onClick={() => void triggerProtectedDrivePicker(false)}
+                    className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-lg shadow transition flex items-center gap-1.5"
+                  >
+                    <Cloud className="w-3.5 h-3.5" />
+                    <span>Mở từ Drive</span>
+                  </button>
                 </div>
               </div>
             )}
@@ -4728,7 +5399,7 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
 
           {/* Single Ergonomic Thumb-Zone Camera Control Bar (48px targets, generous gap-3 spacing) */}
           {isCameraActive && (
-            <div className="flex items-center justify-center gap-3 pt-1.5">
+            <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-3 pt-1.5">
               <button
                 type="button"
                 onClick={() => {
@@ -4743,14 +5414,25 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
                 <span className="hidden sm:inline">Đổi cam</span>
               </button>
               {cameraScanPhase === 'paused_result' ? (
-                <button
-                  type="button"
-                  onClick={resumeCameraScanning}
-                  className="flex-1 max-w-md min-h-[48px] py-3 px-4 bg-indigo-600 hover:bg-indigo-700 active:scale-[0.98] text-white font-extrabold text-sm rounded-xl shadow-md flex items-center justify-center gap-2 transition"
-                >
-                  <Play className="w-5 h-5" />
-                  <span>QUÉT BÀI TIẾP THEO</span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={handleRetakeCurrentCameraSheet}
+                    className="min-h-[48px] py-3 px-3.5 bg-amber-500 hover:bg-amber-600 active:scale-[0.98] text-white font-extrabold text-xs sm:text-sm rounded-xl shadow-md flex items-center justify-center gap-1.5 transition shrink-0"
+                    title="Chụp lại bài vừa quét (bị mờ/lỗi/sai) và ghi đè lại kết quả"
+                  >
+                    <RotateCcw className="w-4 h-4 sm:w-5 sm:h-5" />
+                    <span>Chụp lại bài này</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={resumeCameraScanning}
+                    className="flex-1 min-w-[160px] max-w-md min-h-[48px] py-3 px-4 bg-indigo-600 hover:bg-indigo-700 active:scale-[0.98] text-white font-extrabold text-xs sm:text-sm rounded-xl shadow-md flex items-center justify-center gap-2 transition"
+                  >
+                    <Play className="w-5 h-5" />
+                    <span>QUÉT BÀI TIẾP THEO</span>
+                  </button>
+                </>
               ) : (
                 <button
                   type="button"
@@ -4758,7 +5440,7 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
                   className="flex-1 max-w-md min-h-[48px] py-3 px-4 bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] text-white font-extrabold text-sm rounded-xl shadow-md flex items-center justify-center gap-2 transition"
                 >
                   <Camera className="w-5 h-5" />
-                  <span>CHỤP &amp; CHẤM NGAY</span>
+                  <span>{activeRetakeTarget ? 'CHỤP LẠI BÀI NÀY' : 'CHỤP & CHẤM NGAY'}</span>
                 </button>
               )}
               <button
@@ -5428,7 +6110,7 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
             </p>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 max-w-lg mx-auto pt-1">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 max-w-2xl mx-auto pt-1">
             <button
               onClick={startCamera}
               className="p-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold text-xs shadow flex flex-col items-center gap-1.5 transition"
@@ -5450,13 +6132,29 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
               className="p-3 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded-xl font-bold text-xs flex flex-col items-center gap-1.5 transition"
             >
               <Upload className="w-5 h-5 text-indigo-600" />
-              <span>Tải Ảnh / File PDF Cả Lớp</span>
+              <span>Tải Ảnh / PDF Từ Máy</span>
+            </button>
+
+            <button
+              onClick={() => void triggerProtectedDrivePicker(false)}
+              className="p-3 bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-300 rounded-xl font-bold text-xs flex flex-col items-center gap-1.5 transition"
+            >
+              <Cloud className="w-5 h-5 text-blue-600" />
+              <span>Mở PDF / Ảnh Từ Drive</span>
             </button>
           </div>
         </div>
       )}
         </>
       )}
+
+      <GoogleDrivePickerModal
+        isOpen={isDrivePickerOpen}
+        onClose={() => setIsDrivePickerOpen(false)}
+        onFilesSelected={files => void processExamFiles(files, drivePickerAppendMode)}
+        language={language}
+        appendMode={drivePickerAppendMode}
+      />
     </div>
   );
 };

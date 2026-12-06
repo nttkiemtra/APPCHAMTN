@@ -38,7 +38,10 @@ import {
   RefreshCw,
   ShieldAlert,
   CheckCircle,
-  X
+  X,
+  ChevronLeft,
+  ChevronRight,
+  Camera
 } from 'lucide-react';
 import {
   DEFAULT_ANSWER_KEYS,
@@ -326,6 +329,8 @@ export default function App() {
   const [selectedScorecardRecord, setSelectedScorecardRecord] = useState<GradedRecord | null>(null);
   const [proofModalRecord, setProofModalRecord] = useState<GradedRecord | null>(null);
   const [regradingRecord, setRegradingRecord] = useState<GradedRecord | null>(null);
+  const [modalRecordOrderIds, setModalRecordOrderIds] = useState<string[]>([]);
+  const [retakeTargetRecord, setRetakeTargetRecord] = useState<GradedRecord | null>(null);
 
   // Auth access check (whitelist, lock, expiration) — only real signed-in Google accounts can grade
   const activeEmail = user?.email || '';
@@ -448,8 +453,51 @@ export default function App() {
   const activeTemplate = mergeTemplateWithScoring(baseActiveTemplate, activeSessionScoring);
   const activeSessionAnswerKeys = activeSession?.answerKeys || answerKeys;
 
+  const getFilteredFallbackRecords = (): GradedRecord[] => {
+    const yearSessIds = new Set(
+      sessions
+        .filter(
+          s =>
+            filterAcademicYear === 'ALL' ||
+            (s.academicYear || '2026 - 2027').trim() === filterAcademicYear
+        )
+        .map(s => s.id)
+    );
+    return records.filter(r => {
+      if (filterAcademicYear !== 'ALL' && !yearSessIds.has(r.sessionId)) return false;
+      if (filterSessionId !== 'ALL' && r.sessionId !== filterSessionId) return false;
+      if (
+        filterClassName !== 'ALL' &&
+        (r.className || '').trim().toLowerCase() !== filterClassName.trim().toLowerCase()
+      ) {
+        return false;
+      }
+      return true;
+    });
+  };
+
+  const getModalOrderedRecords = (currentRec: GradedRecord): GradedRecord[] => {
+    const byId = new Map<string, GradedRecord>(records.map(r => [r.id, r]));
+    if (modalRecordOrderIds.length > 0) {
+      const resolved = modalRecordOrderIds
+        .map(id => byId.get(id))
+        .filter((r): r is GradedRecord => Boolean(r));
+      if (resolved.some(r => r.id === currentRec.id)) {
+        return resolved;
+      }
+    }
+    const fallback = getFilteredFallbackRecords();
+    if (fallback.some(r => r.id === currentRec.id)) {
+      return fallback;
+    }
+    return records.length > 0 ? records : [currentRec];
+  };
+
   // Hydration helpers for modals to fetch image from IndexedDB on demand
-  const handleOpenProofModal = async (rec: GradedRecord) => {
+  const handleOpenProofModal = async (rec: GradedRecord, orderedIds?: string[]) => {
+    if (orderedIds && orderedIds.length > 0) {
+      setModalRecordOrderIds(orderedIds);
+    }
     let target = rec;
     if (!target.annotatedImgData) {
       const img = await getProofImage(target.id);
@@ -460,7 +508,10 @@ export default function App() {
     setProofModalRecord(target);
   };
 
-  const handleOpenRegradingRecord = async (rec: GradedRecord) => {
+  const handleOpenRegradingRecord = async (rec: GradedRecord, orderedIds?: string[]) => {
+    if (orderedIds && orderedIds.length > 0) {
+      setModalRecordOrderIds(orderedIds);
+    }
     let target = rec;
     if (!target.annotatedImgData) {
       const img = await getProofImage(target.id);
@@ -470,6 +521,43 @@ export default function App() {
     }
     setRegradingRecord(target);
   };
+
+  const handleStartRetakeRecord = (rec: GradedRecord) => {
+    setProofModalRecord(null);
+    setRegradingRecord(null);
+    setSelectedScorecardRecord(null);
+    if (rec.sessionId && sessions.some(s => s.id === rec.sessionId)) {
+      setActiveSessionId(rec.sessionId);
+      setFilterSessionId(rec.sessionId);
+    }
+    if (rec.className) {
+      setFilterClassName(rec.className);
+    }
+    setRetakeTargetRecord(rec);
+    setCurrentTab('scanner');
+  };
+
+  // Keyboard shortcuts (Left/Right/Escape) when Proof Image Modal is open
+  useEffect(() => {
+    if (!proofModalRecord || regradingRecord) return;
+    const ordered = getModalOrderedRecords(proofModalRecord);
+    const idx = ordered.findIndex(r => r.id === proofModalRecord.id);
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.key === 'Escape') {
+        setProofModalRecord(null);
+      } else if (e.key === 'ArrowLeft' && idx > 0) {
+        e.preventDefault();
+        void handleOpenProofModal(ordered[idx - 1]);
+      } else if (e.key === 'ArrowRight' && idx >= 0 && idx < ordered.length - 1) {
+        e.preventDefault();
+        void handleOpenProofModal(ordered[idx + 1]);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [proofModalRecord, regradingRecord, records, modalRecordOrderIds, filterAcademicYear, filterSessionId, filterClassName]);
 
   const handleOpenScorecard = async (rec: GradedRecord) => {
     let target = rec;
@@ -1777,6 +1865,8 @@ export default function App() {
               onExportClassCsv={(sessId, cls) => handleExportCsv('standard', sessId, cls)}
               canGrade={canGrade}
               onRequireAuth={handleRequireGradingAuth}
+              retakeTargetRecord={retakeTargetRecord}
+              onClearRetakeTarget={() => setRetakeTargetRecord(null)}
             />
           )}
 
@@ -1803,6 +1893,7 @@ export default function App() {
               onViewRecord={handleOpenProofModal}
               onViewScorecard={handleOpenScorecard}
               onRegradeRecord={handleOpenRegradingRecord}
+              onRetakeRecord={handleStartRetakeRecord}
               onDeleteRecord={handleDeleteRecord}
               onClearHistory={handleClearHistory}
               onDownloadZip={() => handleDownloadZip()}
@@ -1905,8 +1996,15 @@ export default function App() {
               huuchauntt@gmail.com
             </a>
           </div>
-          <div className="text-[11px] text-slate-500">
-            Trường THCS Hồ Tùng Mậu (Xã Ea Wer, Tỉnh Đắk Lắk)
+          <div className="flex flex-wrap items-center justify-center sm:justify-end gap-2 text-[11px] text-slate-500">
+            <span>Trường THCS Hồ Tùng Mậu (Xã Ea Wer, Tỉnh Đắk Lắk)</span>
+            <span>•</span>
+            <a
+              href="https://scantracnghiem.vercel.app/privacy.html"
+              className="text-indigo-600 hover:text-indigo-800 underline font-semibold"
+            >
+              Privacy Policy
+            </a>
           </div>
         </div>
       </footer>
@@ -1962,27 +2060,87 @@ export default function App() {
       })()}
 
       {/* PROOF IMAGE MODAL */}
-      {proofModalRecord && (
+      {proofModalRecord && (() => {
+        const orderedList = getModalOrderedRecords(proofModalRecord);
+        const currentIdx = orderedList.findIndex(r => r.id === proofModalRecord.id);
+        const hasPrev = currentIdx > 0;
+        const hasNext = currentIdx >= 0 && currentIdx < orderedList.length - 1;
+        const isErrorRec = proofModalRecord.gradingStatus === 'error';
+
+        return (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
-          <div className="bg-white rounded-2xl shadow-2xl max-w-2xl w-full max-h-[92vh] overflow-hidden flex flex-col">
-            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between bg-slate-50">
-              <div>
-                <h3 className="text-sm sm:text-base font-bold text-slate-800">
-                  Ảnh Minh Chứng: {proofModalRecord.studentName} ({proofModalRecord.className})
-                </h3>
+          <div className="bg-white rounded-2xl shadow-2xl max-w-3xl w-full max-h-[92vh] overflow-hidden flex flex-col">
+            <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 bg-slate-50">
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h3 className="text-sm sm:text-base font-bold text-slate-800 truncate">
+                    Ảnh Minh Chứng: {proofModalRecord.studentName} ({proofModalRecord.className})
+                  </h3>
+                  {isErrorRec && (
+                    <span className="px-2 py-0.5 rounded text-[10px] font-extrabold bg-rose-600 text-white">
+                      Lỗi / Chưa chấm
+                    </span>
+                  )}
+                </div>
                 <p className="text-[11px] text-slate-500">
-                  Điểm: <strong>{proofModalRecord.totalScore.toFixed(2)}đ</strong> • Mã đề: {proofModalRecord.examCode} • {proofModalRecord.timestamp}
+                  {isErrorRec ? (
+                    <strong className="text-rose-700">Chưa chấm được điểm</strong>
+                  ) : (
+                    <>Điểm: <strong>{proofModalRecord.totalScore.toFixed(2)}đ</strong></>
+                  )}{' '}
+                  • Mã đề: {proofModalRecord.examCode} • {proofModalRecord.timestamp}
                 </p>
               </div>
-              <button
-                onClick={() => setProofModalRecord(null)}
-                className="text-slate-400 hover:text-slate-600 p-1.5 rounded-lg"
-              >
-                ✕
-              </button>
+
+              <div className="flex items-center gap-1.5 flex-shrink-0">
+                {orderedList.length > 1 && (
+                  <div className="flex items-center gap-1 bg-white border border-slate-200 rounded-xl p-1 shadow-2xs">
+                    <button
+                      type="button"
+                      disabled={!hasPrev}
+                      onClick={() => hasPrev && void handleOpenProofModal(orderedList[currentIdx - 1])}
+                      className="px-2 py-1 text-xs font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-35 disabled:hover:bg-transparent rounded-lg inline-flex items-center gap-1 transition"
+                      title="Bài trước (phím ←)"
+                    >
+                      <ChevronLeft className="w-4 h-4" />
+                      <span className="hidden sm:inline">Bài trước</span>
+                    </button>
+                    <span className="px-2 text-[11px] font-extrabold text-indigo-700 tabular-nums">
+                      {currentIdx + 1} / {orderedList.length}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={!hasNext}
+                      onClick={() => hasNext && void handleOpenProofModal(orderedList[currentIdx + 1])}
+                      className="px-2 py-1 text-xs font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-35 disabled:hover:bg-transparent rounded-lg inline-flex items-center gap-1 transition"
+                      title="Bài kế tiếp (phím →)"
+                    >
+                      <span className="hidden sm:inline">Bài tiếp</span>
+                      <ChevronRight className="w-4 h-4" />
+                    </button>
+                  </div>
+                )}
+
+                <button
+                  onClick={() => setProofModalRecord(null)}
+                  className="text-slate-400 hover:text-slate-600 p-1.5 rounded-lg"
+                  title="Đóng"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
             </div>
 
-            <div className="p-4 bg-slate-900 flex items-center justify-center overflow-hidden min-h-[200px]">
+            {isErrorRec && proofModalRecord.gradingError && (
+              <div className="px-4 sm:px-5 py-2.5 bg-rose-50 border-b border-rose-200 text-xs text-rose-900 flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-rose-600 flex-shrink-0 mt-0.5" />
+                <span>
+                  <strong>Lý do chưa chấm:</strong> {proofModalRecord.gradingError}
+                </span>
+              </div>
+            )}
+
+            <div className="p-4 bg-slate-900 flex items-center justify-center overflow-hidden min-h-[200px] relative">
               {proofModalRecord.annotatedImgData ? (
                 <img
                   src={proofModalRecord.annotatedImgData}
@@ -1999,17 +2157,27 @@ export default function App() {
               )}
             </div>
 
-            <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
-              <button
-                onClick={() => {
-                  const rec = proofModalRecord;
-                  setProofModalRecord(null);
-                  handleOpenRegradingRecord(rec);
-                }}
-                className="px-3.5 py-2 bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold rounded-xl shadow-sm transition"
-              >
-                Phúc Khảo / Chấm Lại Bài Này
-              </button>
+            <div className="px-4 sm:px-5 py-3 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  onClick={() => {
+                    const rec = proofModalRecord;
+                    setProofModalRecord(null);
+                    void handleOpenRegradingRecord(rec);
+                  }}
+                  className="px-3.5 py-2 bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold rounded-xl shadow-sm transition"
+                >
+                  Phúc Khảo / Chấm Lại Bài Này
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleStartRetakeRecord(proofModalRecord)}
+                  className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl shadow-sm inline-flex items-center gap-1.5 transition"
+                >
+                  <Camera className="w-3.5 h-3.5" />
+                  <span>Chụp lại bài này</span>
+                </button>
+              </div>
 
               <div className="flex items-center gap-2">
                 <button
@@ -2035,7 +2203,8 @@ export default function App() {
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* REGRADE / REVIEW SAVED RECORD MODAL */}
       {regradingRecord && (() => {
@@ -2047,12 +2216,23 @@ export default function App() {
           recSession?.scoringByTemplate?.[baseRecTemplate.id]
         );
         const recAnswerKeys = recSession?.answerKeys || answerKeys;
+        const orderedList = getModalOrderedRecords(regradingRecord);
+        const currentIdx = orderedList.findIndex(r => r.id === regradingRecord.id);
+        const hasPrev = currentIdx > 0;
+        const hasNext = currentIdx >= 0 && currentIdx < orderedList.length - 1;
+
         return (
           <RegradeRecordModal
+            key={regradingRecord.id}
             language={language}
             record={regradingRecord}
             template={recTemplate}
             answerKeys={recAnswerKeys}
+            currentIndex={currentIdx >= 0 ? currentIdx : 0}
+            totalCount={orderedList.length}
+            onPrev={hasPrev ? () => void handleOpenRegradingRecord(orderedList[currentIdx - 1]) : undefined}
+            onNext={hasNext ? () => void handleOpenRegradingRecord(orderedList[currentIdx + 1]) : undefined}
+            onRetakeRecord={handleStartRetakeRecord}
             onClose={() => setRegradingRecord(null)}
             onSaveRegraded={updated => {
               handleSaveRecord(updated, false);
