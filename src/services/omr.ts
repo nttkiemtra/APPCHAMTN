@@ -2572,7 +2572,7 @@ export function drawExamCodeAndSbdOverlay(
     aCtx.restore();
   }
 
-  // MÃ ĐỀ label pill
+  // MÃ ĐỀ label pill (positioned cleanly in the gap above printed "MÃ ĐỀ" title & handwritten digit boxes)
   const examLabel =
     opts.examCodeStatus === 'valid'
       ? `MÃ ĐỀ: ${opts.examCode}`
@@ -2581,14 +2581,17 @@ export function drawExamCodeAndSbdOverlay(
         : opts.examCodeStatus === 'ambiguous'
           ? `TÔ TRÙNG MÃ`
           : `SAI MÃ: ${opts.detectedExamCodeRaw || opts.examCode}`;
+  const examLabelY = Math.max(4, (examYs[0] ?? 244) - 106);
+  const examLabelH = 17;
   aCtx.save();
-  aCtx.font = 'bold 12px Inter, Arial, sans-serif';
+  aCtx.font = 'bold 11px "Be Vietnam Pro", Arial, sans-serif';
   const examTextW = Math.min(148, aCtx.measureText(examLabel).width + 12);
+  const examBoxX = Math.max(4, examMidX - examTextW / 2);
   aCtx.fillStyle = opts.examCodeStatus === 'valid' ? 'rgba(240, 253, 244, 0.94)' : 'rgba(220, 38, 38, 0.94)';
-  aCtx.fillRect(Math.max(4, examMidX - examTextW / 2), 191, examTextW, 19);
+  aCtx.fillRect(examBoxX, examLabelY, examTextW, examLabelH);
   aCtx.fillStyle = opts.examCodeStatus === 'valid' ? '#15803d' : '#ffffff';
   aCtx.textAlign = 'center';
-  aCtx.fillText(examLabel, Math.max(examTextW / 2 + 4, examMidX), 205);
+  aCtx.fillText(examLabel, examBoxX + examTextW / 2, examLabelY + 12.5);
   aCtx.restore();
 
   // 2. SBD bubbles + frame (skip warning overlays completely when SBD recognition is disabled)
@@ -2631,7 +2634,7 @@ export function drawExamCodeAndSbdOverlay(
       aCtx.restore();
     }
 
-    // SBD label pill
+    // SBD label pill (positioned cleanly in the gap above printed "SỐ BÁO DANH" title & handwritten digit boxes)
     const sbdLabel =
       opts.sbdStatus === 'valid' || opts.sbdStatus === 'disabled'
         ? `SBD: ${opts.studentId}`
@@ -2640,15 +2643,18 @@ export function drawExamCodeAndSbdOverlay(
           : opts.sbdStatus === 'ambiguous'
             ? `LỖI SBD TRÙNG`
             : `THIẾU SBD: ${opts.studentId || '------'}`;
+    const sbdLabelY = Math.max(4, (sbdYs[0] ?? 244) - 106);
+    const sbdLabelH = 17;
     aCtx.save();
-    aCtx.font = 'bold 12px Inter, Arial, sans-serif';
+    aCtx.font = 'bold 11px "Be Vietnam Pro", Arial, sans-serif';
     const sbdTextW = Math.min(180, aCtx.measureText(sbdLabel).width + 12);
+    const sbdBoxX = Math.max(4, sbdMidX - sbdTextW / 2);
     const isCalmSbd = opts.sbdStatus === 'valid' || opts.sbdStatus === 'disabled';
     aCtx.fillStyle = isCalmSbd ? 'rgba(238, 242, 255, 0.94)' : 'rgba(217, 119, 6, 0.94)';
-    aCtx.fillRect(sbdMidX - sbdTextW / 2, 191, sbdTextW, 19);
+    aCtx.fillRect(sbdBoxX, sbdLabelY, sbdTextW, sbdLabelH);
     aCtx.fillStyle = isCalmSbd ? '#4338ca' : '#ffffff';
     aCtx.textAlign = 'center';
-    aCtx.fillText(sbdLabel, sbdMidX, 205);
+    aCtx.fillText(sbdLabel, sbdBoxX + sbdTextW / 2, sbdLabelY + 12.5);
     aCtx.restore();
   }
 

@@ -96,12 +96,12 @@ export const Header: React.FC<HeaderProps> = ({
 
   return (
     <header className="bg-slate-900 text-white border-b border-slate-800">
-      <div className="max-w-7xl mx-auto px-2.5 sm:px-6 py-2 flex items-center justify-between gap-2">
+      <div className="max-w-7xl mx-auto px-2.5 sm:px-6 py-1.5 lg:py-1 flex items-center justify-between gap-2">
         {/* Brand Logo & Title */}
         <div className="flex items-center space-x-2 min-w-0 flex-shrink">
-          <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-gradient-to-tr from-indigo-600 to-emerald-500 p-0.5 flex-shrink-0 flex items-center justify-center shadow-md">
+          <div className="w-7 h-7 sm:w-7 sm:h-7 rounded-lg bg-gradient-to-tr from-indigo-600 to-emerald-500 p-0.5 flex-shrink-0 flex items-center justify-center shadow-md">
             <div className="w-full h-full bg-slate-900 rounded-[5px] flex items-center justify-center">
-              <Camera className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-400" />
+              <Camera className="w-3.5 h-3.5 text-emerald-400" />
             </div>
           </div>
           <div className="min-w-0">
@@ -120,7 +120,7 @@ export const Header: React.FC<HeaderProps> = ({
         <div className="flex items-center space-x-1 sm:space-x-1.5 flex-shrink-0">
           {/* Cloud / Offline status indicator */}
           <div
-            className={`flex items-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-semibold border ${
+            className={`flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold border ${
               isOnline
                 ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
                 : 'bg-amber-500/15 text-amber-300 border-amber-500/40'
@@ -134,7 +134,7 @@ export const Header: React.FC<HeaderProps> = ({
           {/* 2FA Security badge button - accessible on mobile & desktop */}
           <button
             onClick={onOpenSecurity}
-            className={`flex items-center justify-center gap-1 min-w-[36px] min-h-[36px] px-2 py-1.5 rounded-lg text-[11px] font-semibold border transition ${
+            className={`flex items-center justify-center gap-1 min-w-[34px] min-h-[34px] lg:min-h-[30px] px-2 py-1 rounded-lg text-[11px] font-semibold border transition ${
               userProfile?.twoFactorEnabled
                 ? 'bg-emerald-950/70 text-emerald-300 border-emerald-700/60 hover:bg-emerald-900/60'
                 : 'bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700'
@@ -142,9 +142,9 @@ export const Header: React.FC<HeaderProps> = ({
             title={userProfile?.twoFactorEnabled ? 'Bảo mật 2FA đang BẬT' : 'Cài đặt bảo mật 2 lớp'}
           >
             {userProfile?.twoFactorEnabled ? (
-              <ShieldCheck className="w-4 h-4 text-emerald-400" />
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
             ) : (
-              <ShieldAlert className="w-4 h-4 text-amber-400" />
+              <ShieldAlert className="w-3.5 h-3.5 text-amber-400" />
             )}
             <span className="hidden sm:inline">2FA</span>
           </button>
@@ -152,20 +152,20 @@ export const Header: React.FC<HeaderProps> = ({
           {/* Sound Toggle */}
           <button
             onClick={onSoundToggle}
-            className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition"
+            className="min-w-[34px] min-h-[34px] lg:min-w-[30px] lg:min-h-[30px] flex items-center justify-center rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition"
             title={soundEnabled ? 'Tắt âm thanh thông báo' : 'Bật âm thanh bíp'}
           >
             {soundEnabled ? (
-              <Volume2 className="w-4 h-4 text-emerald-400" />
+              <Volume2 className="w-3.5 h-3.5 text-emerald-400" />
             ) : (
-              <VolumeX className="w-4 h-4 text-slate-400" />
+              <VolumeX className="w-3.5 h-3.5 text-slate-400" />
             )}
           </button>
 
           {/* Language Switcher - compact */}
           <button
             onClick={() => onLanguageChange(language === 'vi' ? 'en' : 'vi')}
-            className="flex items-center justify-center gap-1 min-h-[36px] px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 text-[11px] sm:text-xs font-bold border border-slate-700 transition"
+            className="flex items-center justify-center gap-1 min-h-[34px] lg:min-h-[30px] px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 text-[11px] sm:text-xs font-bold border border-slate-700 transition"
             title="Đổi ngôn ngữ (VI / EN)"
           >
             <Globe className="w-3.5 h-3.5 text-indigo-300" />
@@ -178,10 +178,10 @@ export const Header: React.FC<HeaderProps> = ({
               {canGrade && (
                 <button
                   onClick={onOpenGoogleDrive}
-                  className="flex items-center justify-center gap-1 min-w-[36px] min-h-[36px] px-2.5 py-1.5 rounded-lg bg-indigo-600/35 hover:bg-indigo-600/55 text-indigo-100 text-xs font-semibold border border-indigo-400/40 transition"
+                  className="flex items-center justify-center gap-1 min-w-[34px] min-h-[34px] lg:min-h-[30px] px-2.5 py-1 rounded-lg bg-indigo-600/35 hover:bg-indigo-600/55 text-indigo-100 text-xs font-semibold border border-indigo-400/40 transition"
                   title="Quản lý đồng bộ Google Drive"
                 >
-                  <HardDrive className="w-4 h-4 text-emerald-400" />
+                  <HardDrive className="w-3.5 h-3.5 text-emerald-400" />
                   <span className="hidden sm:inline">Drive</span>
                 </button>
               )}
@@ -191,12 +191,12 @@ export const Header: React.FC<HeaderProps> = ({
                   <img
                     src={activeProfile.photoURL}
                     alt={activeProfile.displayName || 'Teacher'}
-                    className={`w-6 h-6 rounded-full object-cover ring-1 ${
+                    className={`w-5 h-5 rounded-full object-cover ring-1 ${
                       isSignedInButBlocked ? 'ring-rose-400' : 'ring-emerald-400'
                     }`}
                   />
                 ) : (
-                  <div className="w-6 h-6 rounded-full bg-indigo-600 flex items-center justify-center text-[11px] font-bold text-white uppercase">
+                  <div className="w-5 h-5 rounded-full bg-indigo-600 flex items-center justify-center text-[10px] font-bold text-white uppercase">
                     {(activeProfile.displayName || activeProfile.email || 'GV')[0]}
                   </div>
                 )}
@@ -214,17 +214,17 @@ export const Header: React.FC<HeaderProps> = ({
                   </button>
                 ) : (
                   userProfile?.role === 'admin' && (
-                    <span className="hidden md:inline px-1.5 py-0.5 bg-indigo-500/30 text-indigo-200 text-[11px] font-bold rounded border border-indigo-400/40">
+                    <span className="hidden md:inline px-1.5 py-0.5 bg-indigo-500/30 text-indigo-200 text-[10px] font-bold rounded border border-indigo-400/40">
                       Admin
                     </span>
                   )
                 )}
                 <button
                   onClick={onSignOut}
-                  className="min-w-[32px] min-h-[32px] flex items-center justify-center rounded-md text-slate-300 hover:text-rose-300 hover:bg-slate-700/80 transition"
+                  className="min-w-[30px] min-h-[30px] lg:min-w-[28px] lg:min-h-[28px] flex items-center justify-center rounded-md text-slate-300 hover:text-rose-300 hover:bg-slate-700/80 transition"
                   title={isVi ? 'Đăng xuất' : 'Sign out'}
                 >
-                  <LogOut className="w-4 h-4" />
+                  <LogOut className="w-3.5 h-3.5" />
                 </button>
               </div>
             </div>
@@ -235,7 +235,7 @@ export const Header: React.FC<HeaderProps> = ({
                 onOpenSignInModal(null);
               }}
               disabled={isSigningIn}
-              className="flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold shadow-sm transition"
+              className="flex items-center gap-1.5 min-h-[34px] lg:min-h-[30px] px-3 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold shadow-sm transition"
             >
               <UserIcon className="w-3.5 h-3.5" />
               <span>{isVi ? 'Đăng nhập' : 'Sign in'}</span>

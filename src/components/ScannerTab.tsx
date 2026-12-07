@@ -3864,7 +3864,7 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
   };
 
   return (
-    <div className="space-y-3 sm:space-y-4">
+    <div className="space-y-2.5 sm:space-y-3 lg:space-y-1.5 lg:flex-1 lg:min-h-0 lg:flex lg:flex-col">
       {/* Hidden File Inputs */}
       <input
         ref={fileInputRef}
@@ -3933,13 +3933,13 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
 
         if (canCollapseSetup && isSetupCollapsed) {
           return (
-            <div className="bg-white rounded-xl sm:rounded-2xl shadow-sm border border-slate-200 px-3 py-2.5 sm:px-4 flex flex-wrap items-center justify-between gap-2">
+            <div className="shrink-0 bg-white rounded-xl sm:rounded-2xl shadow-sm border border-slate-200 px-3 py-2 sm:px-4 lg:py-1.5 lg:px-3 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0 flex-1">
-                <div className="w-8 h-8 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-700 flex items-center justify-center flex-shrink-0">
-                  <Calendar className="w-4 h-4 text-indigo-600" />
+                <div className="w-8 h-8 lg:w-7 lg:h-7 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-700 flex items-center justify-center flex-shrink-0">
+                  <Calendar className="w-4 h-4 lg:w-3.5 lg:h-3.5 text-indigo-600" />
                 </div>
                 <div className="min-w-0">
-                  <div className="flex items-center gap-1.5 flex-wrap text-xs sm:text-sm font-extrabold text-slate-900">
+                  <div className="flex items-center gap-1.5 flex-wrap text-xs sm:text-sm lg:text-xs font-extrabold text-slate-900">
                     <span className="truncate max-w-[180px] sm:max-w-[260px]">{activeSession!.name}</span>
                     <span className="text-slate-300" aria-hidden="true">·</span>
                     <span className="text-emerald-700">Lớp {trimmedActiveClass}</span>
@@ -3947,7 +3947,7 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
                       <span className="text-xs font-bold text-slate-600 tabular-nums">({activeClassSavedCount} bài)</span>
                     )}
                   </div>
-                  <div className="text-[11px] sm:text-xs text-slate-600 truncate">
+                  <div className="text-[11px] sm:text-xs lg:text-[11px] text-slate-600 truncate">
                     Mẫu: {activeTemplate.name} · {activeSession!.subject || 'Tin học'} ({activeSession!.semester || 'HK1'})
                   </div>
                 </div>
@@ -3957,7 +3957,7 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
                 <button
                   type="button"
                   onClick={() => setIsSetupCollapsed(false)}
-                  className="px-3 py-2 min-h-[38px] bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 font-bold rounded-xl text-xs transition inline-flex items-center gap-1 whitespace-nowrap"
+                  className="px-3 py-1.5 min-h-[36px] lg:min-h-[32px] lg:py-1 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 font-bold rounded-xl text-xs transition inline-flex items-center gap-1 whitespace-nowrap"
                 >
                   <span>Đổi đợt / lớp</span>
                   <ChevronDown className="w-3.5 h-3.5" />
@@ -3966,7 +3966,7 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
                   <button
                     type="button"
                     onClick={() => void handleFinishCurrentClass()}
-                    className="px-3 py-2 min-h-[38px] bg-teal-600 hover:bg-teal-700 text-white font-bold rounded-xl text-xs shadow-sm transition inline-flex items-center gap-1.5 whitespace-nowrap"
+                    className="px-3 py-1.5 min-h-[36px] lg:min-h-[32px] lg:py-1 bg-teal-600 hover:bg-teal-700 text-white font-bold rounded-xl text-xs shadow-sm transition inline-flex items-center gap-1.5 whitespace-nowrap"
                     title={`Kết thúc lượt chấm Lớp ${trimmedActiveClass}`}
                   >
                     <CheckCircle className="w-3.5 h-3.5" />
@@ -3979,7 +3979,11 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
         }
 
         return (
-          <div className="bg-white rounded-xl sm:rounded-2xl shadow-sm border border-slate-200 p-3 sm:p-4 space-y-3">
+          <div
+            className={`shrink-0 bg-white rounded-xl sm:rounded-2xl shadow-sm border border-slate-200 p-3 sm:p-4 lg:p-3 space-y-2.5 ${
+              currentResult || isCameraActive ? 'lg:max-h-[34vh] lg:overflow-y-auto' : ''
+            }`}
+          >
             {/* Step header & quick management actions */}
             <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
               <div className="flex items-center gap-2 min-w-0">
@@ -4621,7 +4625,7 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
       ) : (
         <>
       {/* 2. STEP 3 ACTION TOOLBAR: CAMERA, FILE UPLOAD & QUICK SENSITIVITY */}
-      <div className="bg-white rounded-xl sm:rounded-2xl shadow-sm border border-slate-200 p-2.5 sm:p-3 space-y-2.5">
+      <div className="shrink-0 bg-white rounded-xl sm:rounded-2xl shadow-sm border border-slate-200 p-2 sm:p-2.5 lg:py-1.5 lg:px-3 space-y-2 lg:space-y-1.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 flex-wrap">
             <span className="text-xs font-bold text-slate-800">
@@ -4699,53 +4703,53 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
                 <>
                   <button
                     onClick={startCamera}
-                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-white text-xs font-bold rounded-xl shadow-sm transition whitespace-nowrap ${
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] lg:min-h-[32px] text-white text-xs font-bold rounded-xl shadow-sm transition whitespace-nowrap ${
                       !isCurrentTemplateConfigured
                         ? 'bg-slate-400 hover:bg-slate-500 opacity-80'
                         : 'bg-indigo-600 hover:bg-indigo-700'
                     }`}
                     title={!isCurrentTemplateConfigured ? 'Cần cài đặt đáp án trước khi bật camera' : 'Soi camera trực tiếp'}
                   >
-                    <Camera className="w-4 h-4" />
+                    <Camera className="w-3.5 h-3.5" />
                     <span>Soi Camera</span>
                   </button>
 
                   <button
                     onClick={() => triggerProtectedFilePicker(cameraNativeInputRef)}
-                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-white text-xs font-bold rounded-xl shadow-sm transition whitespace-nowrap ${
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] lg:min-h-[32px] text-white text-xs font-bold rounded-xl shadow-sm transition whitespace-nowrap ${
                       !isCurrentTemplateConfigured
                         ? 'bg-slate-400 hover:bg-slate-500 opacity-80'
                         : 'bg-emerald-600 hover:bg-emerald-700'
                     }`}
                     title={!isCurrentTemplateConfigured ? 'Cần cài đặt đáp án trước khi chụp ảnh' : 'Mở camera điện thoại chụp ảnh sắc nét'}
                   >
-                    <Camera className="w-4 h-4" />
+                    <Camera className="w-3.5 h-3.5" />
                     <span>Chụp Ảnh Máy</span>
                   </button>
 
                   <button
                     onClick={() => triggerProtectedFilePicker(fileInputRef)}
-                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-bold rounded-xl border transition whitespace-nowrap ${
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] lg:min-h-[32px] text-xs font-bold rounded-xl border transition whitespace-nowrap ${
                       !isCurrentTemplateConfigured
                         ? 'bg-slate-100 text-slate-400 border-slate-300'
                         : 'bg-white hover:bg-indigo-50 text-indigo-800 border-indigo-300'
                     }`}
                     title={!isCurrentTemplateConfigured ? 'Cần cài đặt đáp án trước khi tải ảnh / PDF' : 'Tải ảnh hoặc file PDF scan cả lớp từ máy tính'}
                   >
-                    <Upload className="w-4 h-4 text-indigo-600" />
+                    <Upload className="w-3.5 h-3.5 text-indigo-600" />
                     <span>Tải Ảnh / PDF</span>
                   </button>
 
                   <button
                     onClick={() => void triggerProtectedDrivePicker(false)}
-                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-bold rounded-xl border transition whitespace-nowrap ${
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] lg:min-h-[32px] text-xs font-bold rounded-xl border transition whitespace-nowrap ${
                       !isCurrentTemplateConfigured
                         ? 'bg-slate-100 text-slate-400 border-slate-300'
                         : 'bg-blue-50 hover:bg-blue-100 text-blue-800 border-blue-300'
                     }`}
                     title={!isCurrentTemplateConfigured ? 'Cần cài đặt đáp án trước khi mở từ Google Drive' : 'Mở trực tiếp file PDF hoặc ảnh bài thi từ Google Drive'}
                   >
-                    <Cloud className="w-4 h-4 text-blue-600" />
+                    <Cloud className="w-3.5 h-3.5 text-blue-600" />
                     <span>Mở từ Drive</span>
                   </button>
 
@@ -4753,10 +4757,10 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
                     <button
                       type="button"
                       onClick={() => void handleFinishCurrentClass()}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold rounded-xl shadow-sm transition whitespace-nowrap"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] lg:min-h-[32px] bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold rounded-xl shadow-sm transition whitespace-nowrap"
                       title="Kết thúc lượt chấm lớp hiện tại và lưu toàn bộ kết quả"
                     >
-                      <CheckCircle className="w-4 h-4" />
+                      <CheckCircle className="w-3.5 h-3.5" />
                       <span>Kết thúc chấm</span>
                     </button>
                   )}
@@ -4852,7 +4856,7 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
 
       {/* Active Retake Target Banner */}
       {activeRetakeTarget && (
-        <div className="p-3 bg-indigo-50 border-2 border-indigo-400 rounded-xl flex flex-wrap items-center justify-between gap-2.5 text-xs shadow-xs">
+        <div className="shrink-0 p-2.5 lg:py-1.5 lg:px-3 bg-indigo-50 border-2 border-indigo-400 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs shadow-xs">
           <div className="flex items-start gap-2.5 min-w-0 flex-1">
             <div className="w-8 h-8 rounded-lg bg-indigo-600 text-white flex items-center justify-center flex-shrink-0">
               <Camera className="w-4 h-4" />
@@ -4912,7 +4916,7 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
 
       {/* Unrecognized / Failed 4-corner Capture Banner (allows saving error sheet OR retaking) */}
       {failedCaptureDataUrl && (
-        <div className="p-3 bg-rose-50 border-2 border-rose-400 rounded-xl space-y-2.5 text-xs shadow-xs">
+        <div className="shrink-0 p-2.5 lg:py-1.5 lg:px-3 bg-rose-50 border-2 border-rose-400 rounded-xl space-y-2 text-xs shadow-xs">
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div className="flex items-start gap-2 min-w-0">
               <AlertTriangle className="w-5 h-5 text-rose-600 flex-shrink-0 mt-0.5" />
@@ -4957,7 +4961,7 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
 
       {/* Live & Active-Class Session Review Bar (visible when camera stopped so teacher can inspect/regrade ALL graded papers in current class) */}
       {!isCameraActive && batchQueue.length === 0 && sessionReviewItems.length > 0 && (
-        <div className="p-2.5 sm:p-3 bg-emerald-50/80 border border-emerald-200 rounded-xl space-y-2 text-xs">
+        <div className="shrink-0 p-2 lg:py-1.5 lg:px-3 bg-emerald-50/80 border border-emerald-200 rounded-xl space-y-1.5 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 min-w-0">
               <CheckCircle className="w-4 h-4 text-emerald-600 flex-shrink-0" />
@@ -5065,7 +5069,7 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
       {batchQueue.length > 0 && (() => {
         const uniqueFileCount = new Set(batchQueue.map(b => b.sourceFileName || b.name)).size;
         return (
-          <div className="p-2.5 bg-indigo-50 border border-indigo-200 rounded-xl space-y-1.5 text-xs">
+          <div className="shrink-0 p-2 lg:py-1.5 lg:px-3 bg-indigo-50 border border-indigo-200 rounded-xl space-y-1 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-bold text-indigo-950 flex items-center gap-1.5 truncate">
                 <Package className="w-4 h-4 text-indigo-600 flex-shrink-0" />
@@ -5137,7 +5141,7 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
 
       {/* PROCESSING ALERT */}
       {isProcessing && (
-        <div className="rounded-xl p-3 bg-indigo-50 border border-indigo-200 text-indigo-900 flex items-center gap-2.5 animate-pulse text-xs sm:text-sm font-semibold">
+        <div className="shrink-0 rounded-xl p-2.5 lg:py-1.5 bg-indigo-50 border border-indigo-200 text-indigo-900 flex items-center gap-2.5 animate-pulse text-xs sm:text-sm font-semibold">
           <RefreshCw className="animate-spin w-4 h-4 text-indigo-600" />
           <span>{processingMsg}</span>
         </div>
@@ -5145,10 +5149,10 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
 
       {/* MAIN VIEWPORT: LEFT CANVAS PROOF & RIGHT SCORECARD */}
       {(currentResult || isCameraActive) ? (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 sm:gap-4">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 sm:gap-4 lg:gap-3 lg:flex-1 lg:min-h-0">
           {/* LEFT: CANONICAL DISPLAY CANVAS (1000x500 standard) */}
-          <div className="lg:col-span-7 bg-white rounded-xl sm:rounded-2xl shadow-sm border border-slate-200 p-3 sm:p-4 flex flex-col space-y-3">
-          <div className="flex items-center justify-between gap-2 flex-wrap">
+          <div className="lg:col-span-7 bg-white rounded-xl sm:rounded-2xl shadow-sm border border-slate-200 p-2.5 sm:p-3.5 lg:p-2.5 flex flex-col space-y-2 lg:space-y-1.5 lg:min-h-0 lg:h-full">
+          <div className="shrink-0 flex items-center justify-between gap-2 flex-wrap">
             <div className="flex items-center gap-2 flex-wrap">
               <h3 className="text-xs sm:text-sm font-bold text-slate-800">
                 {isCameraActive ? 'Khung Soi Camera' : (currentResult ? 'Ảnh Bài Thi' : 'Khung Quét Bài Thi')}
@@ -5244,9 +5248,9 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
             className={`relative bg-slate-950 rounded-xl sm:rounded-2xl overflow-hidden border border-slate-700 flex items-center justify-center w-full mx-auto ${
               isCameraActive
                 ? cameraScanPhase === 'paused_result'
-                  ? 'min-h-[260px]'
-                  : 'min-h-[260px] sm:min-h-[300px]'
-                : 'min-h-[260px] sm:min-h-[300px] aspect-[4/3] sm:aspect-[16/9]'
+                  ? 'min-h-[240px] lg:flex-1 lg:min-h-0 lg:overflow-y-auto'
+                  : 'min-h-[240px] sm:min-h-[280px] lg:flex-1 lg:min-h-0'
+                : 'min-h-[220px] aspect-[4/3] sm:aspect-[16/9] lg:aspect-auto lg:flex-1 lg:min-h-0'
             }`}
           >
             {isCameraActive ? (
@@ -5312,7 +5316,7 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
 
                     {/* Interactive Annotated Graded Sheet inside Viewfinder */}
                     {currentResult.annotatedDataUrl && (
-                      <div className="relative rounded-xl overflow-hidden border border-slate-600 bg-white shadow-inner">
+                      <div className="relative rounded-xl overflow-hidden border border-slate-600 bg-white shadow-inner flex justify-center">
                         <img
                           src={currentResult.annotatedDataUrl}
                           alt="Kết quả chấm trực tiếp"
@@ -5324,7 +5328,7 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
                             const clickY = ((e.clientY - rect.top) * imgH) / rect.height;
                             handleSheetPointClick(clickX, clickY);
                           }}
-                          className="w-full h-auto block cursor-crosshair"
+                          className="w-full h-auto lg:w-auto lg:max-w-full lg:max-h-[42vh] object-contain block cursor-crosshair"
                           title="Chạm trực tiếp vào vòng tô Mã đề, SBD hoặc ô đáp án trên ảnh để sửa"
                         />
                       </div>
@@ -5394,7 +5398,7 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
               <canvas
                 ref={canvasRef}
                 onClick={handleCanvasClick}
-                className="max-w-full h-auto object-contain cursor-crosshair"
+                className="max-w-full max-h-full w-auto h-auto object-contain cursor-crosshair"
               />
             ) : (
               <div className="p-6 text-center space-y-3">
@@ -5436,11 +5440,13 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
           </div>
 
           {/* Interactive Exam Code & SBD Alert + Quick-Fix Panel for uploaded images / PDFs */}
-          {!isCameraActive && renderValidationAlertPanel('standard')}
+          {!isCameraActive && (
+            <div className="shrink-0">{renderValidationAlertPanel('standard')}</div>
+          )}
 
           {/* Single Ergonomic Thumb-Zone Camera Control Bar (48px targets, generous gap-3 spacing) */}
           {isCameraActive && (
-            <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-3 pt-1.5">
+            <div className="shrink-0 flex flex-wrap items-center justify-center gap-2 sm:gap-3 pt-1">
               <button
                 type="button"
                 onClick={() => {
@@ -5542,7 +5548,7 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
 
           {/* Sub-image Control Bar (Student name, SBD & class - accessible even while camera stays active) */}
           {currentResult && (
-            <div className="bg-indigo-50/80 border border-indigo-200 rounded-xl p-2.5 sm:p-3 space-y-2">
+            <div className="shrink-0 bg-indigo-50/80 border border-indigo-200 rounded-xl p-2 sm:p-2.5 lg:p-2 space-y-1.5 lg:space-y-1">
               {!isCameraActive && (() => {
                 const isBatchMode = batchQueue.length > 0;
                 const isSessionReviewMode = !isBatchMode && sessionReviewItems.length > 0;
@@ -5566,7 +5572,7 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
                         else if (isSessionReviewMode) void loadSessionReviewItem(activeReviewIdx - 1);
                       }}
                       disabled={!canGoPrev}
-                      className="px-2.5 py-1.5 bg-white hover:bg-slate-100 disabled:opacity-40 text-slate-800 font-bold rounded-lg border border-slate-300 shadow-sm flex items-center gap-1 text-xs"
+                      className="px-2.5 py-1 bg-white hover:bg-slate-100 disabled:opacity-40 text-slate-800 font-bold rounded-lg border border-slate-300 shadow-sm flex items-center gap-1 text-xs"
                     >
                       <ChevronLeft className="w-3.5 h-3.5" />
                       <span>Trước</span>
@@ -5586,7 +5592,7 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
                         else if (isSessionReviewMode) void loadSessionReviewItem(activeReviewIdx + 1);
                       }}
                       disabled={!canGoNext}
-                      className="px-2.5 py-1.5 bg-white hover:bg-slate-100 disabled:opacity-40 text-slate-800 font-bold rounded-lg border border-slate-300 shadow-sm flex items-center gap-1 text-xs"
+                      className="px-2.5 py-1 bg-white hover:bg-slate-100 disabled:opacity-40 text-slate-800 font-bold rounded-lg border border-slate-300 shadow-sm flex items-center gap-1 text-xs"
                     >
                       <span>Tiếp</span>
                       <ChevronRight className="w-3.5 h-3.5" />
@@ -5612,18 +5618,18 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
                       }
                     }}
                     placeholder="Nhập tên học sinh..."
-                    className="w-full bg-white border border-indigo-300 text-slate-800 text-xs font-bold px-2.5 py-1.5 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 shadow-sm"
+                    className="w-full min-h-[36px] bg-white border border-indigo-300 text-slate-800 text-xs font-bold px-2.5 py-1 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 shadow-sm"
                   />
                 </div>
                 <div className="col-span-6 sm:col-span-4">
-                  <label className="text-xs font-bold text-indigo-950 block mb-1 flex items-center justify-between gap-1">
+                  <label className="text-[11px] font-bold text-indigo-950 block mb-0.5 flex items-center justify-between gap-1">
                     <span>Số báo danh (SBD):</span>
                     {!sbdRecognitionEnabled ? (
-                      <span className="text-[11px] text-slate-600 font-semibold">Đang tắt</span>
+                      <span className="text-[10px] text-slate-600 font-semibold">Đang tắt</span>
                     ) : hasSbdValidationError(currentResult?.sbdStatus) ? (
-                      <span className="text-[11px] text-amber-800 font-extrabold">⚠️ Thiếu/Lỗi</span>
+                      <span className="text-[10px] text-amber-800 font-extrabold">⚠️ Thiếu/Lỗi</span>
                     ) : currentResult?.studentId ? (
-                      <span className="text-[11px] text-emerald-700 font-bold">✓ Đã nhận</span>
+                      <span className="text-[10px] text-emerald-700 font-bold">✓ Đã nhận</span>
                     ) : null}
                   </label>
                   <input
@@ -5633,7 +5639,7 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
                     value={studentIdInput.replace(/\?/g, '')}
                     onChange={e => handleUpdateStudentIdForResult(e.target.value, false)}
                     placeholder={sbdRecognitionEnabled ? 'Ví dụ: 090123' : 'Tùy chọn'}
-                    className={`w-full min-h-[40px] bg-white text-slate-800 text-xs font-bold px-2.5 py-1.5 rounded-lg font-mono text-center focus:outline-none focus:ring-2 shadow-sm ${
+                    className={`w-full min-h-[36px] bg-white text-slate-800 text-xs font-bold px-2.5 py-1 rounded-lg font-mono text-center focus:outline-none focus:ring-2 shadow-sm ${
                       hasSbdValidationError(currentResult?.sbdStatus)
                         ? 'border-2 border-amber-400 focus:ring-amber-500'
                         : 'border border-indigo-300 focus:ring-indigo-500'
@@ -5641,7 +5647,7 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
                   />
                 </div>
                 <div className="col-span-6 sm:col-span-3">
-                  <label className="text-xs font-bold text-indigo-950 block mb-1">
+                  <label className="text-[11px] font-bold text-indigo-950 block mb-0.5">
                     Lớp:
                   </label>
                   <select
@@ -5656,7 +5662,7 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
                         persistEditedRecord(currentResult, { className: val });
                       }
                     }}
-                    className="w-full min-h-[40px] bg-white border border-indigo-300 text-slate-800 text-xs font-bold px-2.5 py-1.5 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 shadow-sm"
+                    className="w-full min-h-[36px] bg-white border border-indigo-300 text-slate-800 text-xs font-bold px-2 py-1 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 shadow-sm"
                   >
                     <option value="">-- Chọn lớp --</option>
                     {mergeClassLists(sessionClasses, classNameInput).map(cls => (
@@ -5668,13 +5674,13 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
                 </div>
               </div>
 
-              {/* Action Buttons (44px touch targets) */}
-              <div className="pt-1 flex flex-wrap gap-2">
+              {/* Action Buttons */}
+              <div className="pt-0.5 flex flex-wrap gap-1.5 sm:gap-2">
                 <button
                   onClick={() => void handleSaveCurrent()}
-                  className="flex-1 min-h-[44px] py-2.5 px-3 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl shadow-sm transition flex items-center justify-center gap-1.5 text-xs"
+                  className="flex-1 min-h-[40px] lg:min-h-[36px] py-1.5 px-3 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl shadow-sm transition flex items-center justify-center gap-1.5 text-xs whitespace-nowrap"
                 >
-                  <Save className="w-4 h-4" />
+                  <Save className="w-3.5 h-3.5" />
                   <span>{activeSavedRecordId ? 'Cập Nhật Sổ Điểm' : 'Lưu Sổ Điểm'}</span>
                 </button>
 
@@ -5686,7 +5692,7 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
                   return (
                     <button
                       onClick={handleSaveAndNext}
-                      className={`flex-1 min-h-[44px] py-2.5 px-3 text-white font-bold rounded-xl shadow-sm transition flex items-center justify-center gap-1.5 text-xs ${
+                      className={`flex-1 min-h-[40px] lg:min-h-[36px] py-1.5 px-3 text-white font-bold rounded-xl shadow-sm transition flex items-center justify-center gap-1.5 text-xs whitespace-nowrap ${
                         isAtEnd
                           ? 'bg-teal-600 hover:bg-teal-700'
                           : 'bg-emerald-600 hover:bg-emerald-700'
@@ -5727,16 +5733,16 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
                     };
                     onViewScorecard(finalRec);
                   }}
-                  className="min-h-[44px] px-3.5 py-2.5 bg-white hover:bg-blue-50 text-blue-800 border border-blue-300 font-bold rounded-xl shadow-2xs text-xs flex items-center gap-1.5 transition"
+                  className="min-h-[40px] lg:min-h-[36px] px-3 py-1.5 bg-white hover:bg-blue-50 text-blue-800 border border-blue-300 font-bold rounded-xl shadow-2xs text-xs flex items-center gap-1.5 transition whitespace-nowrap"
                   title="Xem phiếu điểm"
                 >
-                  <Eye className="w-4 h-4 text-blue-600" />
+                  <Eye className="w-3.5 h-3.5 text-blue-600" />
                   <span>Phiếu điểm</span>
                 </button>
               </div>
 
               {saveNotice && (
-                <div className="px-2.5 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 text-[11px] font-semibold">
+                <div className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 text-[11px] font-semibold">
                   {saveNotice}
                 </div>
               )}
@@ -5744,7 +5750,7 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
           )}
 
           {/* Simple dot legend */}
-          <div className="flex items-center justify-center gap-3 text-[11px] py-1 text-slate-500">
+          <div className="shrink-0 flex items-center justify-center gap-3 text-[11px] py-0.5 text-slate-500">
             <span className="flex items-center gap-1">
               <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 inline-block" /> Đúng
             </span>
@@ -5758,9 +5764,9 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
         </div>
 
         {/* RIGHT: SCORECARD & QUESTION AUDIT INSPECTOR */}
-        <div className="lg:col-span-5 bg-white rounded-xl sm:rounded-2xl shadow-sm border border-slate-200 p-3 sm:p-4 flex flex-col space-y-3">
+        <div className="lg:col-span-5 bg-white rounded-xl sm:rounded-2xl shadow-sm border border-slate-200 p-2.5 sm:p-3.5 lg:p-2.5 flex flex-col space-y-2 lg:space-y-2 lg:min-h-0 lg:h-full">
             {/* SCORE SUMMARY CARD */}
-            <div className="bg-gradient-to-br from-indigo-950 via-indigo-900 to-indigo-800 text-white rounded-2xl p-4 shadow-sm relative overflow-hidden">
+            <div className="shrink-0 bg-gradient-to-br from-indigo-950 via-indigo-900 to-indigo-800 text-white rounded-2xl p-3.5 lg:p-3 shadow-sm relative overflow-hidden">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs uppercase tracking-wider text-indigo-300 font-bold">
                   {isVi ? 'Kết Quả Điểm Số' : 'Score Summary'}
@@ -5815,7 +5821,7 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
               </div>
 
               {/* Big Score Numbers */}
-              <div className="mt-4 pt-3 border-t border-indigo-700/60 flex flex-wrap items-center justify-between gap-2">
+              <div className="mt-3 lg:mt-1.5 pt-2.5 lg:pt-2 border-t border-indigo-700/60 flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <div className="text-xs text-indigo-300 font-medium">{isVi ? 'Tổng điểm' : 'Total Score'}</div>
                   {currentResult?.examCodeStatus && currentResult.examCodeStatus !== 'valid' ? (
@@ -5823,7 +5829,7 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
                       Chờ chọn Mã đề
                     </div>
                   ) : (
-                    <div className="text-3xl sm:text-4xl font-extrabold text-emerald-400">
+                    <div className="text-3xl sm:text-4xl lg:text-[28px] lg:leading-tight font-extrabold text-emerald-400">
                       {(currentResult?.totalScore ?? 0).toFixed(2)}
                       <span className="text-sm font-normal text-indigo-200"> / 10</span>
                     </div>
@@ -5867,15 +5873,15 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
             </div>
 
             {/* QUESTION AUDIT LIST */}
-            <div className="flex-1 flex flex-col min-h-[300px]">
-              <div className="flex items-center justify-between mb-2">
+            <div className="flex-1 flex flex-col min-h-[260px] lg:min-h-0">
+              <div className="shrink-0 flex items-center justify-between mb-1.5">
                 <h4 className="text-xs font-bold text-slate-700 uppercase tracking-wider">
                   {isVi ? 'Chi Tiết & Phúc Khảo Nhanh' : 'Item Breakdown & Quick Edit'}
                 </h4>
                 <span className="text-[11px] text-slate-500">Bấm ô để sửa nếu HS tô mờ</span>
               </div>
 
-              <div className="flex-1 overflow-y-auto max-h-[360px] border border-slate-200 rounded-xl divide-y divide-slate-100 text-xs">
+              <div className="flex-1 min-h-0 overflow-y-auto max-h-[360px] lg:max-h-none border border-slate-200 rounded-xl divide-y divide-slate-100 text-xs">
                 {/* Part I Questions */}
                 <div className="px-3 py-1.5 bg-slate-100 font-bold text-slate-700 text-[11px] uppercase tracking-wider flex justify-between">
                   <span>Phần I: Trắc nghiệm ({currentResult?.p1Results.length || 0} câu)</span>
@@ -6136,7 +6142,8 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
         </div>
       ) : (
         /* READY BANNER (When no paper is scanned yet) - Minimalist & Mobile-Friendly */
-        <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 sm:p-8 text-center space-y-4">
+        <div className="lg:flex-1 lg:min-h-0 lg:overflow-y-auto flex items-center justify-center">
+          <div className="w-full bg-white rounded-2xl shadow-sm border border-slate-200 p-5 sm:p-8 text-center space-y-4">
           <div className="w-14 h-14 sm:w-16 sm:h-16 mx-auto rounded-2xl bg-indigo-50 border border-indigo-200 text-indigo-600 flex items-center justify-center">
             <Camera className="w-7 h-7 sm:w-8 sm:h-8 text-indigo-600" />
           </div>
@@ -6183,6 +6190,7 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
               <Cloud className="w-5 h-5 text-blue-600" />
               <span>Mở PDF / Ảnh Từ Drive</span>
             </button>
+          </div>
           </div>
         </div>
       )}

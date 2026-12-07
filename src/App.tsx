@@ -1703,10 +1703,16 @@ export default function App() {
     setUserProfile(null);
   };
 
+  const isScannerDesktopFit = currentTab === 'scanner';
+
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-800 flex flex-col antialiased">
+    <div
+      className={`bg-slate-50 text-slate-800 flex flex-col antialiased ${
+        isScannerDesktopFit ? 'min-h-screen lg:h-screen lg:overflow-hidden' : 'min-h-screen'
+      }`}
+    >
       {/* UNIFIED STICKY HEADER & NAVIGATION */}
-      <div className="sticky top-0 z-40 shadow-sm">
+      <div className="sticky top-0 z-40 shadow-sm shrink-0">
         <Header
           language={language}
           onLanguageChange={setLanguage}
@@ -1738,7 +1744,7 @@ export default function App() {
 
       {/* GUEST PREVIEW BANNER (unauthenticated users can browse all tabs, must sign in to grade) */}
       {!user && (
-        <div className="bg-indigo-50 text-indigo-950 px-3.5 py-2 sm:px-6 border-b border-indigo-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="shrink-0 bg-indigo-50 text-indigo-950 px-3.5 py-1.5 sm:px-6 border-b border-indigo-200 flex flex-wrap items-center justify-between gap-2 text-xs">
           <div className="flex items-center gap-2 min-w-0">
             <Lock className="w-3.5 h-3.5 shrink-0 text-indigo-600" />
             <span className="font-medium leading-snug">
@@ -1764,7 +1770,7 @@ export default function App() {
 
       {/* SIGNED IN BUT UNAUTHORIZED / EXPIRED / LOCKED BANNER */}
       {isSignedInButBlocked && (
-        <div className="bg-rose-50 text-rose-950 px-3.5 py-2.5 sm:px-6 border-b border-rose-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="shrink-0 bg-rose-50 text-rose-950 px-3.5 py-2 sm:px-6 border-b border-rose-200 flex flex-wrap items-center justify-between gap-2 text-xs">
           <div className="flex items-center gap-2 min-w-0">
             <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600" />
             <span className="font-semibold leading-snug">
@@ -1795,7 +1801,7 @@ export default function App() {
 
       {/* EXPIRING SOON BANNER */}
       {canGrade && authStatus.isExpiringSoon && !dismissExpiryBanner && (
-        <div className="bg-amber-500 text-slate-950 px-3.5 py-2 sm:px-6 shadow-sm border-b border-amber-600 flex items-center justify-between gap-3 text-xs font-semibold">
+        <div className="shrink-0 bg-amber-500 text-slate-950 px-3.5 py-1.5 sm:px-6 shadow-sm border-b border-amber-600 flex items-center justify-between gap-3 text-xs font-semibold">
           <div className="flex items-center gap-2 min-w-0">
             <AlertTriangle className="w-4 h-4 shrink-0 text-slate-950 animate-bounce" />
             <span className="truncate">
@@ -1824,7 +1830,13 @@ export default function App() {
       )}
 
       {/* MAIN CONTENT AREA (always viewable; grading actions gated by auth + whitelist) */}
-      <main className="flex-1 max-w-7xl w-full mx-auto p-3 sm:p-6 lg:p-8">
+      <main
+        className={
+          isScannerDesktopFit
+            ? 'flex-1 max-w-7xl w-full mx-auto p-2.5 sm:p-4 lg:py-2 lg:px-5 lg:min-h-0 lg:flex lg:flex-col lg:overflow-hidden'
+            : 'flex-1 max-w-7xl w-full mx-auto p-3 sm:p-6 lg:p-6'
+        }
+      >
           {currentTab === 'scanner' && (
             <ScannerTab
               language={language}
@@ -1986,7 +1998,11 @@ export default function App() {
         </main>
 
       {/* FOOTER */}
-      <footer className="mt-auto py-5 border-t border-slate-200 bg-white text-center text-xs text-slate-500">
+      <footer
+        className={`shrink-0 mt-auto border-t border-slate-200 bg-white text-center text-xs text-slate-500 ${
+          isScannerDesktopFit ? 'py-2.5 lg:py-1.5' : 'py-5'
+        }`}
+      >
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-2.5">
           <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 font-semibold text-slate-700">
             <CheckCircle className="w-3.5 h-3.5 text-emerald-600" />
