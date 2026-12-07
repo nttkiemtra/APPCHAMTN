@@ -131,7 +131,7 @@ service cloud.firestore {
           'teacherId', 'studentName', 'studentId', 'className', 'examCode',
           'scoreP1', 'scoreP2', 'scoreP3', 'scoreP4', 'totalScore',
           'annotatedImgData', 'breakdownP1', 'breakdownP2', 'breakdownP3', 'breakdownP4',
-          'aiFeedback', 'syncedToCloud', 'sheetFingerprint', 'gradingStatus', 'gradingError', 'updatedAt'
+          'aiFeedback', 'syncedToCloud', 'driveFileId', 'sheetFingerprint', 'gradingStatus', 'gradingError', 'updatedAt'
         ])
         && data.id is string && data.id.size() > 0 && data.id.size() <= 128 && data.id == submissionId
         && data.teacherId == request.auth.uid
@@ -155,6 +155,7 @@ service cloud.firestore {
         && (!('breakdownP3' in data) || (data.breakdownP3 is list && data.breakdownP3.size() <= 60))
         && (!('breakdownP4' in data) || (data.breakdownP4 is list && data.breakdownP4.size() <= 60))
         && (!('syncedToCloud' in data) || (data.syncedToCloud is bool))
+        && (!('driveFileId' in data) || (data.driveFileId is string && data.driveFileId.size() <= 256))
         && (!('sheetFingerprint' in data) || (data.sheetFingerprint is string && data.sheetFingerprint.size() <= 256))
         && (!('gradingStatus' in data) || (data.gradingStatus in ['ok', 'error']))
         && (!('gradingError' in data) || (data.gradingError is string && data.gradingError.size() <= 512))
@@ -241,7 +242,7 @@ service cloud.firestore {
             'studentId', 'className', 'examCode', 'scoreP1', 'scoreP2',
             'scoreP3', 'scoreP4', 'totalScore', 'annotatedImgData',
             'breakdownP1', 'breakdownP2', 'breakdownP3', 'breakdownP4',
-            'aiFeedback', 'syncedToCloud', 'sheetFingerprint', 'gradingStatus', 'gradingError', 'updatedAt'
+            'aiFeedback', 'syncedToCloud', 'driveFileId', 'sheetFingerprint', 'gradingStatus', 'gradingError', 'updatedAt'
           ])
           && isActiveMember()
           && isParentSessionOwnedByCaller(sessionId);

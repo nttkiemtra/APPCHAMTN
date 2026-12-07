@@ -216,9 +216,17 @@ export interface GradedRecord {
   breakdownP4?: P4ResultItem[];
   aiFeedback?: StudentAIFeedback;
   syncedToCloud?: boolean;
+  driveFileId?: string;
   sheetFingerprint?: string;
   gradingStatus?: 'ok' | 'error';
   gradingError?: string;
+}
+
+export interface CloudSyncProgressInfo {
+  phase: 'sessions' | 'images' | 'records' | 'restore_db' | 'restore_images' | 'done';
+  current: number;
+  total: number;
+  message: string;
 }
 
 export interface ClassAnalytics {

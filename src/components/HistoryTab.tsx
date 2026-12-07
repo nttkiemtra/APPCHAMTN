@@ -14,9 +14,10 @@ import {
   FolderArchive,
   Calendar,
   Camera,
-  AlertTriangle
+  AlertTriangle,
+  RefreshCw
 } from 'lucide-react';
-import { ExamSession, ExamTemplate, GradedRecord, Language } from '../types';
+import { CloudSyncProgressInfo, ExamSession, ExamTemplate, GradedRecord, Language } from '../types';
 import { appConfirm } from '../services/dialogService';
 import { LMS_FORMATS } from '../services/lms';
 import { formatRecordPartScore } from '../services/omr';
@@ -43,6 +44,7 @@ interface HistoryTabProps {
   onImportArchive: (file: File) => Promise<void> | void;
   onExportCsv: (format?: string) => void;
   onExportToDrive: () => void;
+  bgRestoreProgress?: CloudSyncProgressInfo | null;
 }
 
 export const HistoryTab: React.FC<HistoryTabProps> = ({
@@ -66,7 +68,8 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
   onDownloadZip,
   onImportArchive,
   onExportCsv,
-  onExportToDrive
+  onExportToDrive,
+  bgRestoreProgress
 }) => {
   const isVi = language === 'vi';
   const [searchTerm, setSearchTerm] = useState('');
@@ -294,6 +297,32 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
           )}
         </div>
       </div>
+
+      {/* NON-BLOCKING BACKGROUND DRIVE IMAGE RESTORE PROGRESS */}
+      {bgRestoreProgress && bgRestoreProgress.total > 0 && (
+        <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl space-y-1.5 text-xs text-emerald-950">
+          <div className="flex items-center justify-between gap-2 font-bold">
+            <div className="flex items-center gap-2 min-w-0">
+              <RefreshCw className="w-4 h-4 animate-spin text-emerald-600 shrink-0" />
+              <span className="truncate">{bgRestoreProgress.message}</span>
+            </div>
+            <span className="tabular-nums text-emerald-700 shrink-0">
+              {Math.min(100, Math.round((bgRestoreProgress.current / bgRestoreProgress.total) * 100))}%
+            </span>
+          </div>
+          <div className="w-full h-2 bg-emerald-100 rounded-full overflow-hidden">
+            <div
+              className="h-full bg-emerald-600 rounded-full transition-all duration-200"
+              style={{
+                width: `${Math.min(
+                  100,
+                  Math.max(4, Math.round((bgRestoreProgress.current / bgRestoreProgress.total) * 100))
+                )}%`
+              }}
+            />
+          </div>
+        </div>
+      )}
 
       {/* QUICK STATS CARDS */}
       <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">

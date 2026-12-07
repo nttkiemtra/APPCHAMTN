@@ -81,6 +81,7 @@ function normalizeRecord(raw: any, fallbackSession: ExamSession): GradedRecord {
     breakdownP4: Array.isArray(rest.breakdownP4) ? rest.breakdownP4 : undefined,
     aiFeedback: rest.aiFeedback,
     syncedToCloud: false,
+    driveFileId: typeof rest.driveFileId === 'string' && rest.driveFileId.trim() ? rest.driveFileId.trim() : undefined,
     sheetFingerprint: typeof rest.sheetFingerprint === 'string' ? rest.sheetFingerprint : undefined
   };
 }

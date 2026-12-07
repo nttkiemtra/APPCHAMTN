@@ -2,6 +2,7 @@ import { initializeApp, getApps } from 'firebase/app';
 import {
   getAuth,
   signInWithPopup,
+  reauthenticateWithPopup,
   GoogleAuthProvider,
   onAuthStateChanged,
   signOut,
@@ -88,6 +89,7 @@ WORKSPACE_SCOPES.forEach(scope => provider.addScope(scope));
 provider.setCustomParameters({ prompt: 'select_account' });
 
 let cachedAccessToken: string | null = null;
+let cachedAccessTokenEmail: string | null = null;
 let isSigningIn = false;
 
 export interface DriveAccountInfo {
@@ -122,6 +124,7 @@ export const initAuth = (
       if (onAuthSuccess) onAuthSuccess(user, cachedAccessToken || '');
     } else {
       cachedAccessToken = null;
+      cachedAccessTokenEmail = null;
       driveAccessToken = null;
       driveAccountInfo = null;
       if (onAuthFailure) onAuthFailure();
@@ -135,6 +138,7 @@ export const googleSignIn = async (): Promise<{ user: User | null; accessToken: 
     const result = await signInWithPopup(auth, provider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
     cachedAccessToken = credential?.accessToken || null;
+    cachedAccessTokenEmail = cachedAccessToken ? (result.user.email?.toLowerCase() || null) : null;
     if (cachedAccessToken && result.user.email) {
       driveAccessToken = cachedAccessToken;
       driveAccountInfo = {
@@ -236,6 +240,7 @@ export const connectDriveAccount = async (): Promise<{
       auth.currentUser.email.toLowerCase() === account.email.toLowerCase()
     ) {
       cachedAccessToken = token;
+      cachedAccessTokenEmail = account.email.toLowerCase();
     }
 
     return { accessToken: token, account };
@@ -273,6 +278,83 @@ export const getAccessToken = async (): Promise<string | null> => {
   return cachedAccessToken;
 };
 
+export const getPrimaryAccessToken = (): string | null => {
+  if (!cachedAccessToken || !auth.currentUser) return null;
+  const curEmail = auth.currentUser.email?.toLowerCase();
+  if (cachedAccessTokenEmail && curEmail && cachedAccessTokenEmail !== curEmail) {
+    return null;
+  }
+  return cachedAccessToken;
+};
+
+export const invalidatePrimaryAccessToken = () => {
+  if (driveAccessToken && driveAccessToken === cachedAccessToken) {
+    driveAccessToken = null;
+  }
+  cachedAccessToken = null;
+  cachedAccessTokenEmail = null;
+};
+
+/**
+ * Ensures a valid Google Drive OAuth token belonging strictly to the currently signed-in
+ * Firebase Gmail account (for automatic OMR_Data_Sync backup/restore).
+ * When interactive === false (e.g. silent mount restore), returns null instead of opening popups.
+ */
+export const reauthorizePrimaryDriveToken = async (
+  interactive: boolean = true
+): Promise<string | null> => {
+  const existing = getPrimaryAccessToken();
+  if (existing) return existing;
+  if (!auth.currentUser || !interactive) return null;
+
+  const primaryProvider = new GoogleAuthProvider();
+  WORKSPACE_SCOPES.forEach(scope => primaryProvider.addScope(scope));
+  primaryProvider.setCustomParameters({
+    ...(auth.currentUser.email ? { login_hint: auth.currentUser.email } : {}),
+    prompt: 'consent'
+  });
+
+  try {
+    const result = await reauthenticateWithPopup(auth.currentUser, primaryProvider);
+    const credential = GoogleAuthProvider.credentialFromResult(result);
+    const token = credential?.accessToken || null;
+    if (token) {
+      cachedAccessToken = token;
+      cachedAccessTokenEmail = result.user.email?.toLowerCase() || auth.currentUser.email?.toLowerCase() || null;
+      if (
+        !driveAccountInfo ||
+        (cachedAccessTokenEmail && driveAccountInfo.email.toLowerCase() === cachedAccessTokenEmail)
+      ) {
+        driveAccessToken = token;
+        if (!driveAccountInfo && result.user.email) {
+          driveAccountInfo = {
+            email: result.user.email,
+            displayName: result.user.displayName || undefined,
+            photoURL: result.user.photoURL || undefined
+          };
+        }
+      }
+    }
+    return token;
+  } catch (error: any) {
+    if (
+      error?.code === 'auth/popup-blocked' ||
+      error?.code === 'auth/popup-closed-by-user' ||
+      error?.code === 'auth/cancelled-popup-request'
+    ) {
+      throw new Error(
+        'Cửa sổ cấp quyền Google Drive bị đóng hoặc chặn. Vui lòng cho phép popup và bấm thử lại để đồng bộ ảnh.'
+      );
+    }
+    if (error?.code === 'auth/user-mismatch') {
+      throw new Error(
+        `Vui lòng chọn đúng tài khoản Gmail đang đăng nhập (${auth.currentUser?.email || ''}) khi cấp quyền Google Drive.`
+      );
+    }
+    throw new Error(error?.message || 'Không thể cấp quyền truy cập Google Drive cho tài khoản hiện tại.');
+  }
+};
+
 export const getDriveAccessToken = async (): Promise<string | null> => {
   return driveAccessToken || cachedAccessToken;
 };
@@ -291,11 +373,13 @@ export const getDriveAccountInfo = (): DriveAccountInfo | null => {
 
 export const clearCachedAccessToken = () => {
   cachedAccessToken = null;
+  cachedAccessTokenEmail = null;
 };
 
 export const clearDriveAccessToken = () => {
   if (driveAccessToken && driveAccessToken === cachedAccessToken) {
     cachedAccessToken = null;
+    cachedAccessTokenEmail = null;
   }
   driveAccessToken = null;
   driveAccountInfo = null;
@@ -304,6 +388,7 @@ export const clearDriveAccessToken = () => {
 export const logout = async () => {
   await signOut(auth);
   cachedAccessToken = null;
+  cachedAccessTokenEmail = null;
   driveAccessToken = null;
   driveAccountInfo = null;
 };
@@ -425,6 +510,7 @@ export async function syncSubmissionToCloud(record: GradedRecord): Promise<void>
       ...(Array.isArray(record.breakdownP3) ? { breakdownP3: record.breakdownP3.slice(0, 60) } : {}),
       ...(Array.isArray(record.breakdownP4) ? { breakdownP4: record.breakdownP4.slice(0, 60) } : {}),
       syncedToCloud: true,
+      driveFileId: clampStr(record.driveFileId || '', 256),
       ...(record.sheetFingerprint ? { sheetFingerprint: clampStr(record.sheetFingerprint, 256) } : {}),
       ...(cleanAiFeedback !== undefined ? { aiFeedback: cleanAiFeedback } : {}),
       gradingStatus: record.gradingStatus === 'error' ? 'error' : 'ok',
@@ -502,6 +588,7 @@ export async function fetchSubmissionsFromCloud(
         ...rest,
         id: raw.id || docSnap.id,
         sessionId: logicalSessionId || fallbackLogicalSessionId || raw.sessionId || cloudSessionDocId,
+        driveFileId: typeof raw.driveFileId === 'string' && raw.driveFileId.trim() ? raw.driveFileId.trim() : undefined,
         annotatedImgData: undefined,
         syncedToCloud: true
       });

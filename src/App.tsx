@@ -14,6 +14,7 @@ import { NewSessionModal } from './components/NewSessionModal';
 import { SessionArchiveModal } from './components/SessionArchiveModal';
 import {
   AnswerKeyData,
+  CloudSyncProgressInfo,
   ExamSession,
   ExamTemplate,
   GradedRecord,
@@ -59,7 +60,9 @@ import {
   getProofImage,
   deleteProofImage,
   deleteProofImages,
-  clearAllProofImages
+  clearAllProofImages,
+  getAllStoredProofImageIds,
+  compressExamImage
 } from './services/imageStore';
 import {
   initAuth,
@@ -70,10 +73,18 @@ import {
   deleteSessionFromCloud,
   deleteSubmissionFromCloud,
   clearSubmissionsFromCloud,
+  reauthorizePrimaryDriveToken,
   testConnection,
   logout
 } from './services/firebase';
-import { createDriveFolder, uploadFileToDrive } from './services/drive';
+import {
+  createDriveFolder,
+  uploadFileToDrive,
+  getOrCreateSyncFolder,
+  uploadExamImageToSyncDrive,
+  downloadSyncedExamImageFromDrive,
+  clearSyncFolderCache
+} from './services/drive';
 import { generateLmsCsv } from './services/lms';
 import { exportResultsZip, importArchiveFile } from './services/archiveService';
 import { AppDialogHost, appAlert, appConfirm, appToast, appVerifyPin } from './services/dialogService';
@@ -168,6 +179,11 @@ export default function App() {
 
   const [dismissExpiryBanner, setDismissExpiryBanner] = useState(false);
   const autoCloudRestoredUidRef = useRef<string | null>(null);
+  const [localImageIds, setLocalImageIds] = useState<Set<string>>(() => new Set());
+  const [bgRestoreProgress, setBgRestoreProgress] = useState<CloudSyncProgressInfo | null>(null);
+  const [isHydratingProofModal, setIsHydratingProofModal] = useState(false);
+  const inFlightHydrationsRef = useRef<Map<string, Promise<string | null>>>(new Map());
+  const bgRestoreRunIdRef = useRef(0);
 
   // Sync members from Firestore whenever signed-in user or network status changes
   useEffect(() => {
@@ -426,14 +442,32 @@ export default function App() {
     } catch (e) { console.warn(e); }
   }, [answerKeys]);
 
+  // Index locally stored proof images on mount
+  useEffect(() => {
+    getAllStoredProofImageIds()
+      .then(ids => setLocalImageIds(ids))
+      .catch(() => {});
+  }, []);
+
+  // Save changes to localStorage & persist sheet images asynchronously to IndexedDB
   useEffect(() => {
     try {
-      // Async persist any newly added sheet images to IndexedDB
+      const newlySavedIds: string[] = [];
       records.forEach(r => {
         if (r.id && r.annotatedImgData) {
-          saveProofImage(r.id, r.annotatedImgData);
+          void saveProofImage(r.id, r.annotatedImgData);
+          if (!localImageIds.has(r.id)) {
+            newlySavedIds.push(r.id);
+          }
         }
       });
+      if (newlySavedIds.length > 0) {
+        setLocalImageIds(prev => {
+          const next = new Set(prev);
+          newlySavedIds.forEach(id => next.add(id));
+          return next;
+        });
+      }
       // Strip heavy base64 strings from localStorage to stay well below 5MB quota and prevent UI freeze
       const lightweight = records.map(r => {
         if (!r.annotatedImgData) return r;
@@ -493,19 +527,101 @@ export default function App() {
     return records.length > 0 ? records : [currentRec];
   };
 
-  // Hydration helpers for modals to fetch image from IndexedDB on demand
+  // On-demand + deduplicated hydration from IndexedDB or Google Drive (OMR_Data_Sync)
+  const ensureRecordImageHydrated = async (
+    rec: GradedRecord,
+    interactive: boolean = true
+  ): Promise<string | null> => {
+    if (rec.annotatedImgData) return rec.annotatedImgData;
+    const localImg = await getProofImage(rec.id);
+    if (localImg) {
+      setLocalImageIds(prev => {
+        if (prev.has(rec.id)) return prev;
+        const next = new Set(prev);
+        next.add(rec.id);
+        return next;
+      });
+      return localImg;
+    }
+    if (!rec.driveFileId) return null;
+
+    const existingPromise = inFlightHydrationsRef.current.get(rec.id);
+    if (existingPromise) return existingPromise;
+
+    const task = (async () => {
+      try {
+        const downloaded = await downloadSyncedExamImageFromDrive(rec.driveFileId!, interactive);
+        if (downloaded) {
+          await saveProofImage(rec.id, downloaded);
+          setLocalImageIds(prev => {
+            if (prev.has(rec.id)) return prev;
+            const next = new Set(prev);
+            next.add(rec.id);
+            return next;
+          });
+          setProofModalRecord(prev =>
+            prev && prev.id === rec.id && !prev.annotatedImgData
+              ? { ...prev, annotatedImgData: downloaded }
+              : prev
+          );
+          setRegradingRecord(prev =>
+            prev && prev.id === rec.id && !prev.annotatedImgData
+              ? { ...prev, annotatedImgData: downloaded }
+              : prev
+          );
+          setSelectedScorecardRecord(prev =>
+            prev && prev.id === rec.id && !prev.annotatedImgData
+              ? { ...prev, annotatedImgData: downloaded }
+              : prev
+          );
+          return downloaded;
+        }
+        return null;
+      } catch (err) {
+        console.warn('On-demand Drive image hydration note:', err);
+        return null;
+      } finally {
+        inFlightHydrationsRef.current.delete(rec.id);
+      }
+    })();
+
+    inFlightHydrationsRef.current.set(rec.id, task);
+    return task;
+  };
+
+  // Hydration helpers for modals to fetch image from IndexedDB or Google Drive on demand
   const handleOpenProofModal = async (rec: GradedRecord, orderedIds?: string[]) => {
     if (orderedIds && orderedIds.length > 0) {
       setModalRecordOrderIds(orderedIds);
     }
-    let target = rec;
-    if (!target.annotatedImgData) {
-      const img = await getProofImage(target.id);
-      if (img) {
-        target = { ...target, annotatedImgData: img };
-      }
+    if (rec.annotatedImgData) {
+      setIsHydratingProofModal(false);
+      setProofModalRecord(rec);
+      return;
     }
-    setProofModalRecord(target);
+    const localImg = await getProofImage(rec.id);
+    if (localImg) {
+      setIsHydratingProofModal(false);
+      setProofModalRecord({ ...rec, annotatedImgData: localImg });
+      return;
+    }
+    // Open modal immediately and hydrate on-demand from Google Drive if driveFileId is present
+    setProofModalRecord(rec);
+    if (rec.driveFileId) {
+      setIsHydratingProofModal(true);
+      try {
+        const downloaded = await ensureRecordImageHydrated(rec, true);
+        if (downloaded) {
+          setProofModalRecord(prev =>
+            prev && prev.id === rec.id ? { ...prev, annotatedImgData: downloaded } : prev
+          );
+        }
+      } finally {
+        setIsHydratingProofModal(false);
+      }
+    } else {
+      setIsHydratingProofModal(false);
+    }
   };
 
   const handleOpenRegradingRecord = async (rec: GradedRecord, orderedIds?: string[]) => {
@@ -514,9 +630,15 @@ export default function App() {
     }
     let target = rec;
     if (!target.annotatedImgData) {
-      const img = await getProofImage(target.id);
-      if (img) {
-        target = { ...target, annotatedImgData: img };
+      const localImg = await getProofImage(target.id);
+      if (localImg) {
+        target = { ...target, annotatedImgData: localImg };
+      } else if (target.driveFileId) {
+        appToast('Đang tải ảnh bài thi từ Google Drive để phúc khảo...', 'info', 2500);
+        const downloaded = await ensureRecordImageHydrated(target, true);
+        if (downloaded) {
+          target = { ...target, annotatedImgData: downloaded };
+        }
       }
     }
     setRegradingRecord(target);
@@ -562,7 +684,7 @@ export default function App() {
   const handleOpenScorecard = async (rec: GradedRecord) => {
     let target = rec;
     if (!target.annotatedImgData) {
-      const img = await getProofImage(target.id);
+      const img = await ensureRecordImageHydrated(target, true);
       if (img) {
         target = { ...target, annotatedImgData: img };
       }
@@ -650,6 +772,12 @@ export default function App() {
     });
     if (confirmed) {
       deleteProofImage(id);
+      setLocalImageIds(prev => {
+        if (!prev.has(id)) return prev;
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
       setRecords(prev => prev.filter(r => r.id !== id));
       if (user && canGrade && isOnline && target) {
         deleteSubmissionFromCloud(target.sessionId, id).catch(console.warn);
@@ -662,7 +790,10 @@ export default function App() {
     const ok = await verify2FaIfEnabled('Xóa toàn bộ bài thi trong Sổ Điểm');
     if (!ok) return;
     const prevRecords = [...records];
+    bgRestoreRunIdRef.current++;
+    setBgRestoreProgress(null);
     clearAllProofImages();
+    setLocalImageIds(new Set());
     setRecords([]);
     if (user && canGrade && isOnline && prevRecords.length > 0) {
       clearSubmissionsFromCloud(prevRecords).catch(console.warn);
@@ -1075,6 +1206,11 @@ export default function App() {
   const handleStripSessionImages = (sessionId: string) => {
     const sessionRecordIds = records.filter(r => r.sessionId === sessionId).map(r => r.id);
     deleteProofImages(sessionRecordIds);
+    setLocalImageIds(prev => {
+      const next = new Set(prev);
+      sessionRecordIds.forEach(id => next.delete(id));
+      return next;
+    });
     setRecords(prev =>
       prev.map(r =>
         r.sessionId === sessionId
@@ -1088,6 +1224,11 @@ export default function App() {
   const handleDeleteSingleSession = (sessionId: string) => {
     const sessionRecordIds = records.filter(r => r.sessionId === sessionId).map(r => r.id);
     deleteProofImages(sessionRecordIds);
+    setLocalImageIds(prev => {
+      const next = new Set(prev);
+      sessionRecordIds.forEach(id => next.delete(id));
+      return next;
+    });
     const remaining = sessions.filter(s => s.id !== sessionId);
     setSessions(remaining);
     setRecords(prev => prev.filter(r => r.sessionId !== sessionId));
@@ -1131,6 +1272,34 @@ export default function App() {
     return true;
   };
 
+  // Hydrate missing images (from IndexedDB or Google Drive) before building ZIP archive
+  const hydrateRecordsForZip = async (targetRecords: GradedRecord[]): Promise<GradedRecord[]> => {
+    const needsHydration = targetRecords.some(r => !r.annotatedImgData);
+    if (!needsHydration) return targetRecords;
+
+    const missingRemoteCount = targetRecords.filter(
+      r => !r.annotatedImgData && !localImageIds.has(r.id) && r.driveFileId
+    ).length;
+    if (missingRemoteCount > 0) {
+      appToast(`Đang tải ${missingRemoteCount} ảnh bài thi từ Google Drive để nén ZIP...`, 'info', 3500);
+    }
+
+    const hydrated = [...targetRecords];
+    const BATCH = 4;
+    for (let i = 0; i < hydrated.length; i += BATCH) {
+      await Promise.all(
+        hydrated.slice(i, i + BATCH).map(async (rec, offset) => {
+          if (rec.annotatedImgData) return;
+          const img = await ensureRecordImageHydrated(rec, true);
+          if (img) {
+            hydrated[i + offset] = { ...rec, annotatedImgData: img };
+          }
+        })
+      );
+    }
+    return hydrated;
+  };
+
   // Export single session backup ZIP (across all classes of that session)
   const handleExportSingleSessionZip = async (sessionId: string) => {
     const targetSess = sessions.find(s => s.id === sessionId);
@@ -1139,9 +1308,10 @@ export default function App() {
       appAlert('Đợt chấm này chưa có bài thi nào để nén ZIP.', 'warning');
       return;
     }
-    const classes = Array.from(new Set(targetRecs.map(r => r.className).filter(Boolean)));
+    const hydratedRecs = await hydrateRecordsForZip(targetRecs);
+    const classes = Array.from(new Set(hydratedRecs.map(r => r.className).filter(Boolean)));
     const labelClass = classes.length === 1 ? classes[0] : `${classes.length}_Lop`;
-    await exportResultsZip(targetRecs, sessions, {
+    await exportResultsZip(hydratedRecs, sessions, {
       ...targetSess,
       className: labelClass
     });
@@ -1231,9 +1401,10 @@ export default function App() {
       return;
     }
 
-    const labelClass = getExportClassLabel(targetRecords, overrideClassName);
-    const targetSession = getExportSession(targetRecords, overrideSessionId);
-    await exportResultsZip(targetRecords, sessions, {
+    const hydratedRecords = await hydrateRecordsForZip(targetRecords);
+    const labelClass = getExportClassLabel(hydratedRecords, overrideClassName);
+    const targetSession = getExportSession(hydratedRecords, overrideSessionId);
+    await exportResultsZip(hydratedRecords, sessions, {
       ...targetSession,
       className: labelClass
     });
@@ -1438,10 +1609,72 @@ export default function App() {
     }
   };
 
-  // Optimized incremental sync: only push changed sessions & unsynced records to save Firestore write quota
+  // Accurate pending sync count (scores unsynced OR local image not yet uploaded to Drive OMR_Data_Sync)
+  const pendingSyncCount = records.filter(
+    r => r.syncedToCloud !== true || (!r.driveFileId && (Boolean(r.annotatedImgData) || localImageIds.has(r.id)))
+  ).length;
+
+  // Non-blocking background worker downloading synced exam sheet images from Google Drive
+  const startBackgroundImageRestore = (missingDriveRecords: GradedRecord[]) => {
+    if (missingDriveRecords.length === 0) return;
+    const runId = ++bgRestoreRunIdRef.current;
+    const total = missingDriveRecords.length;
+    let completed = 0;
+    let downloadedCount = 0;
+
+    setBgRestoreProgress({
+      phase: 'restore_images',
+      current: 0,
+      total,
+      message: `Đang tải ngầm ảnh bài thi từ Google Drive (0/${total})...`
+    });
+
+    void (async () => {
+      const CONCURRENCY = 2;
+      let cursor = 0;
+
+      const worker = async () => {
+        while (cursor < missingDriveRecords.length) {
+          if (bgRestoreRunIdRef.current !== runId) return;
+          const rec = missingDriveRecords[cursor++];
+          if (!rec?.driveFileId) {
+            completed++;
+            continue;
+          }
+          const img = await ensureRecordImageHydrated(rec, false);
+          if (bgRestoreRunIdRef.current !== runId) return;
+          completed++;
+          if (img) downloadedCount++;
+          setBgRestoreProgress({
+            phase: 'restore_images',
+            current: completed,
+            total,
+            message: `Đang tải ngầm ảnh bài thi từ Google Drive (${completed}/${total})...`
+          });
+        }
+      };
+
+      await Promise.all(
+        Array.from({ length: Math.min(CONCURRENCY, missingDriveRecords.length) }, () => worker())
+      );
+
+      if (bgRestoreRunIdRef.current === runId) {
+        setBgRestoreProgress(null);
+        if (downloadedCount > 0) {
+          appToast(
+            `Đã tải xong ${downloadedCount}/${total} ảnh bài thi từ Google Drive về thiết bị!`,
+            'success',
+            3800
+          );
+        }
+      }
+    })();
+  };
+
+  // Optimized incremental sync: push changed sessions, compress & upload unsynced images to Google Drive (OMR_Data_Sync), then sync scores + driveFileId to Firestore
   const handleSyncPendingToCloud = async (
-    onProgress?: (msg: string) => void
-  ): Promise<{ syncedSessions: number; syncedRecords: number; alreadyUpToDate: boolean } | null> => {
+    onProgress?: (info: CloudSyncProgressInfo) => void
+  ): Promise<{ syncedSessions: number; syncedRecords: number; syncedImages: number; alreadyUpToDate: boolean } | null> => {
     if (!user || !canGrade) {
       handleRequireGradingAuth();
       return null;
@@ -1449,8 +1682,11 @@ export default function App() {
 
     const prevSigMap = readSyncedSessionSignatures(user.uid);
     const nextSigMap: Record<string, string> = { ...prevSigMap };
+    const storedImageIds = await getAllStoredProofImageIds();
 
-    const pendingRecords = records.filter(r => r.syncedToCloud !== true);
+    const pendingRecords = records.filter(
+      r => r.syncedToCloud !== true || (!r.driveFileId && (Boolean(r.annotatedImgData) || storedImageIds.has(r.id)))
+    );
     const pendingSessionMap = new Map<string, ExamSession>();
     sessions.forEach(s => {
       if (prevSigMap[s.id] !== getSessionSyncSignature(s)) {
@@ -1483,38 +1719,114 @@ export default function App() {
     const pendingSessions = Array.from(pendingSessionMap.values());
 
     if (pendingSessions.length === 0 && pendingRecords.length === 0) {
-      return { syncedSessions: 0, syncedRecords: 0, alreadyUpToDate: true };
+      return { syncedSessions: 0, syncedRecords: 0, syncedImages: 0, alreadyUpToDate: true };
     }
 
     let syncedSessions = 0;
     let syncedRecords = 0;
-    const syncedRecordIds = new Set<string>();
+    let syncedImages = 0;
+    const syncedUpdatesMap = new Map<string, GradedRecord>();
+
+    const flushSyncedUpdates = () => {
+      if (syncedUpdatesMap.size === 0) return;
+      const snapshot = new Map(syncedUpdatesMap);
+      setRecords(prev =>
+        prev.map(r => {
+          const upd = snapshot.get(r.id);
+          return upd
+            ? {
+                ...r,
+                driveFileId: upd.driveFileId,
+                syncedToCloud: true
+              }
+            : r;
+        })
+      );
+    };
 
     try {
       for (let i = 0; i < pendingSessions.length; i++) {
         const s = pendingSessions[i];
-        onProgress?.(`Đang đồng bộ đợt chấm (${i + 1}/${pendingSessions.length})...`);
+        onProgress?.({
+          phase: 'sessions',
+          current: i + 1,
+          total: pendingSessions.length,
+          message: `Đang đồng bộ đợt chấm (${i + 1}/${pendingSessions.length})...`
+        });
         await syncSessionToCloud(s);
         nextSigMap[s.id] = getSessionSyncSignature(s);
         syncedSessions++;
       }
 
-      for (let i = 0; i < pendingRecords.length; i++) {
-        const rec = pendingRecords[i];
-        onProgress?.(`Đang đồng bộ bài thi mới/cập nhật (${i + 1}/${pendingRecords.length})...`);
+      const recordsNeedingDriveImage = pendingRecords.filter(
+        r => !r.driveFileId && (Boolean(r.annotatedImgData) || storedImageIds.has(r.id))
+      );
+      const recordsMetadataOnly = pendingRecords.filter(
+        r => r.driveFileId || (!r.annotatedImgData && !storedImageIds.has(r.id))
+      );
+
+      if (recordsNeedingDriveImage.length > 0) {
+        onProgress?.({
+          phase: 'images',
+          current: 0,
+          total: recordsNeedingDriveImage.length,
+          message: `Đang chuẩn bị thư mục OMR_Data_Sync trên Google Drive...`
+        });
+        const syncFolderId = await getOrCreateSyncFolder(true);
+
+        for (let i = 0; i < recordsNeedingDriveImage.length; i++) {
+          const rec = recordsNeedingDriveImage[i];
+          onProgress?.({
+            phase: 'images',
+            current: i + 1,
+            total: recordsNeedingDriveImage.length,
+            message: `Đang đồng bộ ảnh ${i + 1}/${recordsNeedingDriveImage.length}...`
+          });
+
+          const rawImg = rec.annotatedImgData || (await getProofImage(rec.id));
+          let nextDriveFileId = rec.driveFileId;
+          if (rawImg) {
+            const compressed = await compressExamImage(rawImg, {
+              maxWidth: 1100,
+              quality: 0.65,
+              maxBytes: 120 * 1024
+            });
+            nextDriveFileId = await uploadExamImageToSyncDrive(rec, compressed.blob, syncFolderId);
+            syncedImages++;
+          }
+
+          const updatedRec: GradedRecord = {
+            ...rec,
+            ...(nextDriveFileId ? { driveFileId: nextDriveFileId } : {}),
+            syncedToCloud: true
+          };
+          await syncSubmissionToCloud(updatedRec);
+          syncedUpdatesMap.set(rec.id, updatedRec);
+          syncedRecords++;
+
+          if ((i + 1) % 15 === 0) {
+            flushSyncedUpdates();
+          }
+        }
+      }
+
+      for (let i = 0; i < recordsMetadataOnly.length; i++) {
+        const rec = recordsMetadataOnly[i];
+        onProgress?.({
+          phase: 'records',
+          current: i + 1,
+          total: recordsMetadataOnly.length,
+          message: `Đang đồng bộ điểm bài thi (${i + 1}/${recordsMetadataOnly.length})...`
+        });
         await syncSubmissionToCloud(rec);
-        syncedRecordIds.add(rec.id);
+        syncedUpdatesMap.set(rec.id, { ...rec, syncedToCloud: true });
         syncedRecords++;
       }
     } catch (err) {
       if (syncedSessions > 0) {
         writeSyncedSessionSignatures(user.uid, nextSigMap);
       }
-      if (syncedRecordIds.size > 0) {
-        setRecords(prev =>
-          prev.map(r => (syncedRecordIds.has(r.id) ? { ...r, syncedToCloud: true } : r))
-        );
-      }
+      flushSyncedUpdates();
       if (isQuotaExceededError(err)) {
         throw new Error(
           'Hạn mức miễn phí trong ngày của Cloud Firestore đã đạt giới hạn (sẽ tự đặt lại vào ngày mai). Dữ liệu vẫn được lưu an toàn trên máy — thầy/cô có thể dùng Xuất .JSON / Tải .ZIP.'
@@ -1524,31 +1836,34 @@ export default function App() {
     }
 
     writeSyncedSessionSignatures(user.uid, nextSigMap);
-    if (syncedRecordIds.size > 0) {
-      setRecords(prev =>
-        prev.map(r => (syncedRecordIds.has(r.id) ? { ...r, syncedToCloud: true } : r))
-      );
-    }
+    flushSyncedUpdates();
 
-    return { syncedSessions, syncedRecords, alreadyUpToDate: false };
+    return { syncedSessions, syncedRecords, syncedImages, alreadyUpToDate: false };
   };
 
-  // Restore signed-in teacher's own sessions & graded records from Cloud Firestore (smart merge, keeps local images)
+  // Restore signed-in teacher's own sessions & graded records from Cloud Firestore, then queue missing Drive images in background
   const handleRestoreFromCloud = async (
-    onProgress?: (msg: string) => void
+    onProgress?: (info: CloudSyncProgressInfo) => void,
+    options?: { interactiveDrive?: boolean }
   ): Promise<{
     restoredSessions: number;
     restoredRecords: number;
     newlyAddedRecords: number;
     totalCloudSessions: number;
     totalCloudRecords: number;
+    queuedDriveImages: number;
   } | null> => {
     if (!user || !canGrade) {
       handleRequireGradingAuth();
       return null;
     }
 
-    onProgress?.('Đang tải dữ liệu của tài khoản từ Cloud Firestore...');
+    onProgress?.({
+      phase: 'restore_db',
+      current: 0,
+      total: 1,
+      message: 'Đang tải đợt chấm & bảng điểm từ Cloud Firestore...'
+    });
     let cloudData: { sessions: ExamSession[]; records: GradedRecord[] };
     try {
       cloudData = await fetchAllUserDataFromCloud();
@@ -1568,7 +1883,8 @@ export default function App() {
         restoredRecords: 0,
         newlyAddedRecords: 0,
         totalCloudSessions: 0,
-        totalCloudRecords: 0
+        totalCloudRecords: 0,
+        queuedDriveImages: 0
       };
     }
 
@@ -1633,8 +1949,8 @@ export default function App() {
     }
 
     let restoredNewOrMergedCount = 0;
+    const existingById = new Map(records.map(r => [r.id, r]));
     if (cloudRecords.length > 0) {
-      const existingById = new Map(records.map(r => [r.id, r]));
       cloudRecords.forEach(cr => {
         if (!existingById.has(cr.id)) restoredNewOrMergedCount++;
       });
@@ -1649,6 +1965,7 @@ export default function App() {
             prevMap.set(cr.id, {
               ...cr,
               annotatedImgData: local.annotatedImgData || cr.annotatedImgData,
+              driveFileId: cr.driveFileId || local.driveFileId,
               syncedToCloud: true
             });
           } else {
@@ -1659,12 +1976,38 @@ export default function App() {
       });
     }
 
+    // Identify records with a Drive fileId whose images are not yet cached locally
+    const storedImageIds = await getAllStoredProofImageIds();
+    const driveMissingRecords = cloudRecords.filter(cr => {
+      if (!cr.driveFileId) return false;
+      const local = existingById.get(cr.id);
+      if (local?.syncedToCloud === false) return false;
+      if (local?.annotatedImgData || storedImageIds.has(cr.id)) return false;
+      return true;
+    });
+
+    let queuedDriveImages = 0;
+    if (driveMissingRecords.length > 0) {
+      let driveToken: string | null = null;
+      try {
+        driveToken = await reauthorizePrimaryDriveToken(Boolean(options?.interactiveDrive));
+      } catch (err) {
+        console.warn('Drive reauthorization skipped/cancelled during restore:', err);
+      }
+
+      if (driveToken) {
+        queuedDriveImages = driveMissingRecords.length;
+        startBackgroundImageRestore(driveMissingRecords);
+      }
+    }
+
     return {
       restoredSessions: addedOrUpdatedSessions || normalizedCloudSessions.length,
       restoredRecords: restoredNewOrMergedCount || cloudRecords.length,
       newlyAddedRecords: restoredNewOrMergedCount,
       totalCloudSessions: normalizedCloudSessions.length,
-      totalCloudRecords: cloudRecords.length
+      totalCloudRecords: cloudRecords.length,
+      queuedDriveImages
     };
   };
 
@@ -1678,7 +2021,7 @@ export default function App() {
     if (autoCloudRestoredUidRef.current === user.uid) return;
     autoCloudRestoredUidRef.current = user.uid;
 
-    handleRestoreFromCloud()
+    handleRestoreFromCloud(undefined, { interactiveDrive: false })
       .then(res => {
         if (res && res.newlyAddedRecords > 0) {
           appToast(
@@ -1694,6 +2037,9 @@ export default function App() {
   }, [user?.uid, canGrade, isOnline]);
 
   const handleSignOut = async () => {
+    bgRestoreRunIdRef.current++;
+    setBgRestoreProgress(null);
+    clearSyncFolderCache();
     try {
       await logout();
     } catch (e) {
@@ -1879,6 +2225,7 @@ export default function App() {
               onRequireAuth={handleRequireGradingAuth}
               retakeTargetRecord={retakeTargetRecord}
               onClearRetakeTarget={() => setRetakeTargetRecord(null)}
+              onHydrateRecordImage={ensureRecordImageHydrated}
             />
           )}
 
@@ -1912,6 +2259,7 @@ export default function App() {
               onImportArchive={handleImportArchive}
               onExportCsv={(fmt) => handleExportCsv(fmt)}
               onExportToDrive={() => handleExportToDrive()}
+              bgRestoreProgress={bgRestoreProgress}
             />
           )}
 
@@ -1988,6 +2336,8 @@ export default function App() {
               onUpdateUserProfile={handleUpdateUserProfile}
               sessions={sessions}
               records={records}
+              pendingSyncCountOverride={pendingSyncCount}
+              bgRestoreProgress={bgRestoreProgress}
               onImportArchive={handleImportArchive}
               onSyncToCloud={handleSyncPendingToCloud}
               onRestoreFromCloud={handleRestoreFromCloud}
@@ -2163,11 +2513,23 @@ export default function App() {
                   alt="Minh chứng bài thi"
                   className="max-w-full h-auto max-h-[60vh] object-contain rounded"
                 />
+              ) : isHydratingProofModal ? (
+                <div className="text-center text-slate-200 text-xs space-y-2 py-8">
+                  <RefreshCw className="w-6 h-6 animate-spin text-indigo-400 mx-auto" />
+                  <div className="font-bold">Đang tải ảnh bài thi từ Google Drive...</div>
+                  <div className="text-slate-400 text-[11px]">
+                    Tải tức thì từ thư mục OMR_Data_Sync và tự lưu vào máy.
+                  </div>
+                </div>
               ) : (
                 <div className="text-center text-slate-300 text-xs max-w-sm space-y-1.5 py-6">
-                  <div className="font-bold text-amber-300">Ảnh bài thi của đợt này đã được dọn để nhẹ máy</div>
+                  <div className="font-bold text-amber-300">
+                    {proofModalRecord.driveFileId
+                      ? 'Không thể tải ảnh từ Google Drive (chưa cấp quyền hoặc tệp đã bị xóa)'
+                      : 'Ảnh bài thi của đợt này chưa được lưu trên máy hoặc Drive'}
+                  </div>
                   <div className="text-slate-400">
-                    Bảng điểm và từng câu trả lời vẫn được giữ đầy đủ (Thầy/Cô có thể bấm &ldquo;Phúc Khảo&rdquo; hoặc nạp lại file ZIP sao lưu nếu cần xem ảnh gốc).
+                    Bảng điểm và từng câu trả lời vẫn được giữ đầy đủ (Thầy/Cô có thể bấm &ldquo;Phúc Khảo&rdquo;, &ldquo;Chụp lại bài này&rdquo; hoặc nạp lại file ZIP sao lưu).
                   </div>
                 </div>
               )}

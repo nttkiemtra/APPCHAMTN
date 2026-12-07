@@ -822,9 +822,10 @@ export const RegradeRecordModal: React.FC<RegradeRecordModalProps> = ({
   // Build updated record object
   const buildUpdatedRecord = (): GradedRecord => {
     let nextAnnotatedDataUrl = record.annotatedImgData;
-    if (imageReady && canvasRef.current && (hasChanges || modifiedKeys.size > 0)) {
+    const imageUpdated = Boolean(imageReady && canvasRef.current && (hasChanges || modifiedKeys.size > 0));
+    if (imageUpdated && canvasRef.current) {
       renderPreviewToCanvas(canvasRef.current);
-      nextAnnotatedDataUrl = canvasRef.current.toDataURL('image/jpeg', 0.85);
+      nextAnnotatedDataUrl = canvasRef.current.toDataURL('image/jpeg', 0.68);
     }
 
     const answerSig = computeAnswerSignature({
@@ -854,6 +855,7 @@ export const RegradeRecordModal: React.FC<RegradeRecordModalProps> = ({
       breakdownP3: p3Results.length > 0 ? p3Results : record.breakdownP3,
       breakdownP4: p4Results.length > 0 ? p4Results : record.breakdownP4,
       syncedToCloud: false,
+      driveFileId: imageUpdated ? undefined : record.driveFileId,
       sheetFingerprint: nextFingerprint,
       gradingStatus: 'ok',
       gradingError: undefined

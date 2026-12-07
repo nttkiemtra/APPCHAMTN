@@ -105,6 +105,7 @@ interface ScannerTabProps {
   onRequireAuth?: () => void;
   retakeTargetRecord?: GradedRecord | null;
   onClearRetakeTarget?: () => void;
+  onHydrateRecordImage?: (rec: GradedRecord, interactive?: boolean) => Promise<string | null>;
 }
 
 export const ScannerTab: React.FC<ScannerTabProps> = ({
@@ -133,7 +134,8 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
   canGrade = true,
   onRequireAuth,
   retakeTargetRecord,
-  onClearRetakeTarget
+  onClearRetakeTarget,
+  onHydrateRecordImage
 }) => {
   const isVi = language === 'vi';
   const activeSession = sessions.find(s => s.id === activeSessionId) || sessions[0];
@@ -580,7 +582,12 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
     aCtx.fillStyle = '#ffffff';
     aCtx.fillRect(0, 0, 1000, ANNOTATED_CANVAS_H);
 
-    if (record.annotatedImgData) {
+    let resolvedImgData = record.annotatedImgData;
+    if (!resolvedImgData && onHydrateRecordImage) {
+      resolvedImgData = (await onHydrateRecordImage(record, true)) || undefined;
+    }
+
+    if (resolvedImgData) {
       await new Promise<void>(resolve => {
         const img = new Image();
         img.onload = () => {
@@ -596,7 +603,7 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
           resolve();
         };
         img.onerror = () => resolve();
-        img.src = record.annotatedImgData!;
+        img.src = resolvedImgData!;
       });
     } else {
       aCtx.drawImage(warpedCanvas, 0, 0);
@@ -650,7 +657,7 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
       p4Results: (record.breakdownP4 || []).map(it => ({ ...it })),
       warpedCanvas,
       annotatedCanvas,
-      annotatedDataUrl: record.annotatedImgData || annotatedCanvas.toDataURL('image/jpeg', 0.68),
+      annotatedDataUrl: resolvedImgData || annotatedCanvas.toDataURL('image/jpeg', 0.68),
       timestamp: record.timestamp,
       sheetFingerprint: record.sheetFingerprint
     };
@@ -1025,6 +1032,7 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
       timestamp: retakeTarget.timestamp || record.timestamp,
       className: retakeTarget.className || record.className,
       studentName: !isGenericOld ? retakeTarget.studentName : record.studentName,
+      driveFileId: undefined,
       gradingStatus: record.gradingStatus || 'ok',
       gradingError: record.gradingStatus === 'error' ? record.gradingError : undefined
     };
@@ -1071,6 +1079,7 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
       breakdownP3: graded?.p3Results || [],
       breakdownP4: graded?.p4Results || [],
       syncedToCloud: false,
+      driveFileId: undefined,
       sheetFingerprint: graded?.sheetFingerprint,
       gradingStatus: 'error',
       gradingError: errorReason.slice(0, 500)
@@ -2427,6 +2436,7 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
       breakdownP3: res.p3Results,
       breakdownP4: res.p4Results,
       syncedToCloud: false,
+      driveFileId: undefined,
       sheetFingerprint: res.sheetFingerprint,
       gradingStatus: hasExamErr ? 'error' : 'ok',
       gradingError: hasExamErr ? (res.examCodeError || 'Mã đề không hợp lệ') : undefined
@@ -2615,6 +2625,7 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
       breakdownP3: currentResult.p3Results,
       breakdownP4: currentResult.p4Results,
       syncedToCloud: false,
+      driveFileId: undefined,
       sheetFingerprint: currentResult.sheetFingerprint,
       gradingStatus: 'ok',
       gradingError: undefined

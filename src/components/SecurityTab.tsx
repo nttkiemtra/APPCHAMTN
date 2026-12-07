@@ -13,7 +13,13 @@ import {
   AlertTriangle,
   Info
 } from 'lucide-react';
-import { ExamSession, GradedRecord, Language, UserProfile } from '../types';
+import {
+  CloudSyncProgressInfo,
+  ExamSession,
+  GradedRecord,
+  Language,
+  UserProfile
+} from '../types';
 import { testConnection } from '../services/firebase';
 import { appAlert, appConfirm, appToast } from '../services/dialogService';
 
@@ -24,17 +30,22 @@ interface SecurityTabProps {
   onUpdateUserProfile: (profile: UserProfile) => void;
   sessions: ExamSession[];
   records: GradedRecord[];
+  pendingSyncCountOverride?: number;
+  bgRestoreProgress?: CloudSyncProgressInfo | null;
   onImportArchive?: (file: File) => Promise<void> | void;
   onSyncToCloud?: (
-    onProgress?: (msg: string) => void
-  ) => Promise<{ syncedSessions: number; syncedRecords: number; alreadyUpToDate: boolean } | null>;
+    onProgress?: (info: CloudSyncProgressInfo) => void
+  ) => Promise<{ syncedSessions: number; syncedRecords: number; syncedImages: number; alreadyUpToDate: boolean } | null>;
   onRestoreFromCloud?: (
-    onProgress?: (msg: string) => void
+    onProgress?: (info: CloudSyncProgressInfo) => void,
+    options?: { interactiveDrive?: boolean }
   ) => Promise<{
     restoredSessions: number;
     restoredRecords: number;
+    newlyAddedRecords: number;
     totalCloudSessions: number;
     totalCloudRecords: number;
+    queuedDriveImages: number;
   } | null>;
   onOpenHistory?: () => void;
   onRequireAuth?: () => void;
@@ -47,6 +58,8 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
   onUpdateUserProfile,
   sessions,
   records,
+  pendingSyncCountOverride,
+  bgRestoreProgress,
   onImportArchive,
   onSyncToCloud,
   onRestoreFromCloud,
@@ -60,10 +73,13 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
   const [cloudStatus, setCloudStatus] = useState<string | null>(null);
   const [isSyncingAll, setIsSyncingAll] = useState(false);
   const [isRestoringCloud, setIsRestoringCloud] = useState(false);
-  const [syncProgress, setSyncProgress] = useState('');
+  const [syncProgressInfo, setSyncProgressInfo] = useState<CloudSyncProgressInfo | null>(null);
   const importInputRef = React.useRef<HTMLInputElement | null>(null);
 
-  const pendingSyncCount = records.filter(r => r.syncedToCloud !== true).length;
+  const pendingSyncCount =
+    typeof pendingSyncCountOverride === 'number'
+      ? pendingSyncCountOverride
+      : records.filter(r => r.syncedToCloud !== true).length;
 
   useEffect(() => {
     setPinInput(userProfile?.twoFactorPin || '1234');
@@ -110,26 +126,33 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
     if (!onSyncToCloud) return;
 
     setIsSyncingAll(true);
-    setSyncProgress('Đang kiểm tra dữ liệu cần đồng bộ...');
+    setSyncProgressInfo({
+      phase: 'sessions',
+      current: 0,
+      total: 1,
+      message: 'Đang kiểm tra dữ liệu và ảnh bài thi cần đồng bộ...'
+    });
 
     try {
-      const result = await onSyncToCloud(msg => setSyncProgress(msg));
+      const result = await onSyncToCloud(info => setSyncProgressInfo(info));
       if (!result) return;
 
       if (result.alreadyUpToDate) {
         appToast(
           isVi
-            ? 'Tất cả đợt chấm và bài thi đã được đồng bộ mới nhất trên Cloud Firestore!'
-            : 'All sessions and records are already up to date on Cloud Firestore!',
+            ? 'Tất cả đợt chấm, điểm số và ảnh bài thi đã được đồng bộ mới nhất trên Cloud & Google Drive!'
+            : 'All sessions, scores, and exam images are already up to date!',
           'info'
         );
       } else {
+        const imgNote =
+          result.syncedImages > 0 ? ` và ${result.syncedImages} ảnh bài thi (vào Google Drive OMR_Data_Sync)` : '';
         appToast(
           isVi
-            ? `Đã đồng bộ thành công ${result.syncedSessions} đợt chấm và ${result.syncedRecords} bài thi mới/cập nhật lên Cloud Firestore!`
-            : `Synced ${result.syncedSessions} session(s) and ${result.syncedRecords} record(s) to Cloud Firestore!`,
+            ? `Đã đồng bộ thành công ${result.syncedSessions} đợt chấm, ${result.syncedRecords} bài thi${imgNote}!`
+            : `Synced ${result.syncedSessions} session(s), ${result.syncedRecords} record(s), and ${result.syncedImages} image(s)!`,
           'success',
-          4000
+          4500
         );
       }
     } catch (err: any) {
@@ -137,7 +160,7 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
       appAlert((isVi ? 'Lỗi đồng bộ: ' : 'Sync error: ') + (err?.message || err), 'error');
     } finally {
       setIsSyncingAll(false);
-      setSyncProgress('');
+      setSyncProgressInfo(null);
     }
   };
 
@@ -149,10 +172,10 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
     if (!onRestoreFromCloud) return;
 
     const confirmed = await appConfirm({
-      title: isVi ? 'Khôi phục dữ liệu từ Cloud Firestore?' : 'Restore data from Cloud Firestore?',
+      title: isVi ? 'Khôi phục điểm & ảnh bài thi về máy?' : 'Restore scores & exam images from Cloud?',
       message: isVi
-        ? `Hệ thống sẽ tải các đợt chấm và bảng điểm của tài khoản ${userProfile.email} từ Cloud Firestore và gộp vào thiết bị này (không xóa ảnh bài làm hay bài chưa đồng bộ đang có trên máy).`
-        : `Restore sessions and records for ${userProfile.email} from Cloud Firestore and merge into this device?`,
+        ? `Hệ thống sẽ tải ngay bảng điểm từ Cloud Firestore của ${userProfile.email}, sau đó tự động tải ngầm toàn bộ ảnh bài thi từ thư mục OMR_Data_Sync trên Google Drive về máy này.`
+        : `Restore sessions, scores, and exam images for ${userProfile.email} into this device?`,
       confirmLabel: isVi ? 'Khôi phục ngay' : 'Restore now',
       cancelLabel: isVi ? 'Hủy' : 'Cancel',
       tone: 'primary'
@@ -160,10 +183,17 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
     if (!confirmed) return;
 
     setIsRestoringCloud(true);
-    setSyncProgress('Đang tải dữ liệu từ Cloud Firestore...');
+    setSyncProgressInfo({
+      phase: 'restore_db',
+      current: 0,
+      total: 1,
+      message: 'Đang tải bảng điểm từ Cloud Firestore...'
+    });
 
     try {
-      const res = await onRestoreFromCloud(msg => setSyncProgress(msg));
+      const res = await onRestoreFromCloud(info => setSyncProgressInfo(info), {
+        interactiveDrive: true
+      });
       if (!res) return;
 
       if (res.totalCloudSessions === 0 && res.totalCloudRecords === 0) {
@@ -175,10 +205,14 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
           isVi ? 'Chưa có dữ liệu đám mây' : 'No Cloud Data'
         );
       } else {
+        const driveBgText =
+          res.queuedDriveImages > 0
+            ? `\n\nHệ thống đang tự động tải ngầm ${res.queuedDriveImages} ảnh bài thi từ Google Drive về máy (bạn có thể mở ngay Sổ Điểm hoặc bấm xem bất kỳ bài nào để ưu tiên tải tức thì).`
+            : '\n\nToàn bộ ảnh bài thi của các đợt này đã sẵn sàng trên thiết bị.';
         appAlert(
           isVi
-            ? `Đã khôi phục thành công ${res.totalCloudSessions} đợt chấm và ${res.totalCloudRecords} bài thi từ Cloud Firestore vào Sổ Điểm!\n(Lưu ý: Cloud Firestore chỉ lưu bảng điểm, đáp án và chi tiết từng câu; ảnh bài làm được giữ theo bản lưu trên thiết bị hoặc tệp .ZIP/.JSON).`
-            : `Restored ${res.totalCloudSessions} session(s) and ${res.totalCloudRecords} record(s) from Cloud Firestore!`,
+            ? `Đã khôi phục ngay ${res.totalCloudSessions} đợt chấm và ${res.totalCloudRecords} bài thi từ Cloud Firestore vào Sổ Điểm!${driveBgText}`
+            : `Restored ${res.totalCloudSessions} session(s) and ${res.totalCloudRecords} record(s)!`,
           'success',
           isVi ? 'Khôi Phục Thành Công' : 'Restore Successful'
         );
@@ -191,7 +225,7 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
       appAlert((isVi ? 'Lỗi khôi phục: ' : 'Restore error: ') + (err?.message || err), 'error');
     } finally {
       setIsRestoringCloud(false);
-      setSyncProgress('');
+      setSyncProgressInfo(null);
     }
   };
 
@@ -289,7 +323,7 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
         )}
       </div>
 
-      {/* CLOUD FIRESTORE & DATA BACKUP */}
+      {/* CLOUD FIRESTORE & GOOGLE DRIVE AUTO SYNC */}
       <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 sm:p-6 space-y-4">
         <div className="flex items-center justify-between pb-3 border-b border-slate-200">
           <div className="flex items-center gap-2.5">
@@ -298,23 +332,23 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
             </div>
             <div>
               <h2 className="text-base font-bold text-slate-800">
-                {isVi ? 'Đồng Bộ & Khôi Phục Đám Mây (Cloud Firestore)' : 'Cloud Firestore Sync & Restore'}
+                {isVi ? 'Đồng Bộ & Khôi Phục Đám Mây (Cloud + Google Drive)' : 'Cloud & Google Drive Sync & Restore'}
               </h2>
               <p className="text-xs text-slate-500">
                 {isVi
-                  ? 'Lưu trữ riêng biệt theo từng Gmail đã cấp phép, chỉ đồng bộ dữ liệu mới/cập nhật để tiết kiệm dung lượng.'
-                  : 'Private per-teacher Firestore storage with incremental sync & cross-device restore.'}
+                  ? 'Tự động đồng bộ điểm lên Cloud Firestore và ảnh bài thi nén gọn (<120KB) vào thư mục OMR_Data_Sync trên Drive.'
+                  : 'Sync scores to Cloud Firestore and compressed exam sheet images to your Google Drive OMR_Data_Sync folder.'}
               </p>
             </div>
           </div>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-          {/* Cloud Firestore Sync + Restore */}
+          {/* Cloud Firestore + Google Drive Sync + Restore */}
           <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3 flex flex-col justify-between">
             <div className="space-y-3">
               <div className="font-bold text-slate-800 flex items-center justify-between gap-2">
-                <span>Cloud Firestore ({userProfile?.email || 'Chưa đăng nhập'}):</span>
+                <span>Cloud &amp; Drive ({userProfile?.email || 'Chưa đăng nhập'}):</span>
                 <button
                   onClick={handleTestCloudConnection}
                   disabled={isTestingCloud}
@@ -340,7 +374,7 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
 
               {/* Sync status summary */}
               <div className="p-2.5 bg-white border border-slate-200 rounded-lg flex items-center justify-between text-[11px]">
-                <span className="text-slate-600 font-medium">Trạng thái bài thi trên máy:</span>
+                <span className="text-slate-600 font-medium">Trạng thái bài thi &amp; ảnh trên máy:</span>
                 {records.length === 0 ? (
                   <span className="font-bold text-slate-500">Chưa có bài thi</span>
                 ) : pendingSyncCount > 0 ? (
@@ -354,10 +388,58 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
                 )}
               </div>
 
-              {(isSyncingAll || isRestoringCloud) && syncProgress && (
-                <div className="p-2 bg-indigo-50 border border-indigo-200 rounded-lg text-indigo-800 font-semibold flex items-center gap-1.5 text-[11px]">
-                  <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
-                  <span>{syncProgress}</span>
+              {/* Active foreground sync/restore progress bar */}
+              {(isSyncingAll || isRestoringCloud) && syncProgressInfo && (
+                <div className="p-2.5 bg-indigo-50 border border-indigo-200 rounded-lg text-indigo-900 space-y-1.5 text-[11px]">
+                  <div className="flex items-center justify-between gap-2 font-semibold">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0 text-indigo-600" />
+                      <span className="truncate">{syncProgressInfo.message}</span>
+                    </div>
+                    {syncProgressInfo.total > 0 && (
+                      <span className="font-extrabold tabular-nums shrink-0 text-indigo-700">
+                        {Math.min(100, Math.round((syncProgressInfo.current / syncProgressInfo.total) * 100))}%
+                      </span>
+                    )}
+                  </div>
+                  <div className="w-full h-2 bg-indigo-100 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-indigo-600 rounded-full transition-all duration-200"
+                      style={{
+                        width: `${
+                          syncProgressInfo.total > 0
+                            ? Math.min(100, Math.max(4, Math.round((syncProgressInfo.current / syncProgressInfo.total) * 100)))
+                            : 15
+                        }%`
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* Background Drive image restore progress bar */}
+              {!isSyncingAll && !isRestoringCloud && bgRestoreProgress && bgRestoreProgress.total > 0 && (
+                <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-lg text-emerald-900 space-y-1.5 text-[11px]">
+                  <div className="flex items-center justify-between gap-2 font-semibold">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0 text-emerald-600" />
+                      <span className="truncate">{bgRestoreProgress.message}</span>
+                    </div>
+                    <span className="font-extrabold tabular-nums shrink-0 text-emerald-700">
+                      {Math.min(100, Math.round((bgRestoreProgress.current / bgRestoreProgress.total) * 100))}%
+                    </span>
+                  </div>
+                  <div className="w-full h-2 bg-emerald-100 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-emerald-600 rounded-full transition-all duration-200"
+                      style={{
+                        width: `${Math.min(
+                          100,
+                          Math.max(4, Math.round((bgRestoreProgress.current / bgRestoreProgress.total) * 100))
+                        )}%`
+                      }}
+                    />
+                  </div>
                 </div>
               )}
 
@@ -391,7 +473,7 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
             <div className="pt-2 border-t border-slate-200 text-[11px] text-slate-500 flex items-start gap-1.5 leading-relaxed">
               <Info className="w-3.5 h-3.5 text-indigo-500 shrink-0 mt-0.5" />
               <span>
-                Chỉ đẩy các bài mới/đã sửa để tối ưu hạn mức miễn phí. Firestore lưu đợt chấm, đáp án &amp; bảng điểm (không lưu ảnh bài làm).
+                Tự động lưu điểm lên Firestore &amp; nén ảnh bài làm (&lt;120KB) vào thư mục <strong>OMR_Data_Sync</strong> trên Google Drive của Gmail đang đăng nhập; khi khôi phục sang máy mới sẽ tải ngay điểm và tải ngầm/theo yêu cầu toàn bộ ảnh bài thi.
               </span>
             </div>
           </div>

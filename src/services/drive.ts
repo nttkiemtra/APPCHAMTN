@@ -1,9 +1,15 @@
 import {
+  auth,
   clearCachedAccessToken,
   clearDriveAccessToken,
   getAccessToken,
-  getDriveAccessToken
+  getDriveAccessToken,
+  getPrimaryAccessToken,
+  invalidatePrimaryAccessToken,
+  reauthorizePrimaryDriveToken
 } from './firebase';
+import { blobToDataUrl } from './imageStore';
+import { GradedRecord } from '../types';
 
 export interface DriveUploadResult {
   id: string;
@@ -406,3 +412,269 @@ export async function uploadFileToDrive(
 
   return await response.json();
 }
+
+export const OMR_SYNC_FOLDER_NAME = 'OMR_Data_Sync';
+const syncFolderIdByUid = new Map<string, string>();
+
+export function clearSyncFolderCache() {
+  syncFolderIdByUid.clear();
+}
+
+function isDriveAuthFailureStatus(status: number, errBody?: any): boolean {
+  if (status === 401) return true;
+  if (status !== 403) return false;
+  const reason: string = errBody?.error?.errors?.[0]?.reason || '';
+  const apiMessage: string = String(errBody?.error?.message || '').toLowerCase();
+  return (
+    reason === 'insufficientPermissions' ||
+    reason === 'ACCESS_TOKEN_SCOPE_INSUFFICIENT' ||
+    apiMessage.includes('insufficient')
+  );
+}
+
+async function acquirePrimarySyncToken(interactive: boolean): Promise<string | null> {
+  const existing = getPrimaryAccessToken();
+  if (existing) return existing;
+  return await reauthorizePrimaryDriveToken(interactive);
+}
+
+async function requirePrimarySyncToken(interactive: boolean): Promise<string> {
+  const token = await acquirePrimarySyncToken(interactive);
+  if (!token) {
+    throw new DriveAuthError(
+      'AUTH_REQUIRED',
+      'Vui lòng cấp quyền Google Drive cho tài khoản đang đăng nhập để đồng bộ ảnh bài thi.'
+    );
+  }
+  return token;
+}
+
+/**
+ * Checks whether root folder "OMR_Data_Sync" exists on the signed-in user's Google Drive,
+ * creating it automatically if absent, and caches folderId per user UID.
+ */
+export async function getOrCreateSyncFolder(interactive: boolean = true): Promise<string> {
+  const uid = auth.currentUser?.uid || 'default';
+  const cached = syncFolderIdByUid.get(uid);
+  if (cached) return cached;
+
+  const queryFolder = async (token: string): Promise<Response> => {
+    const q = `'root' in parents and name = '${escapeDriveQueryValue(OMR_SYNC_FOLDER_NAME)}' and mimeType = '${DRIVE_FOLDER_MIME}' and trashed = false`;
+    const params = new URLSearchParams({
+      q,
+      fields: 'files(id,name)',
+      pageSize: '10',
+      spaces: 'drive'
+    });
+    return fetch(`https://www.googleapis.com/drive/v3/files?${params.toString()}`, {
+      headers: {
+        Authorization: `Bearer ${token}`
+      }
+    });
+  };
+
+  let token = await requirePrimarySyncToken(interactive);
+  let listRes = await queryFolder(token);
+
+  if (!listRes.ok) {
+    const errBody = await listRes.json().catch(() => ({}));
+    if (isDriveAuthFailureStatus(listRes.status, errBody)) {
+      invalidatePrimaryAccessToken();
+      if (!interactive) {
+        throw new DriveAuthError('AUTH_REQUIRED', 'Phiên Google Drive đã hết hạn.');
+      }
+      token = await requirePrimarySyncToken(true);
+      listRes = await queryFolder(token);
+    } else {
+      throw new Error(errBody?.error?.message || `Không thể tìm thư mục ${OMR_SYNC_FOLDER_NAME} trên Google Drive.`);
+    }
+  }
+
+  if (!listRes.ok) {
+    await handleDriveResponseError(
+      listRes,
+      `Không thể kiểm tra thư mục ${OMR_SYNC_FOLDER_NAME} trên Google Drive.`,
+      false
+    );
+  }
+
+  const listData = await listRes.json();
+  const existingId: string | undefined = listData?.files?.[0]?.id;
+  if (existingId) {
+    syncFolderIdByUid.set(uid, existingId);
+    return existingId;
+  }
+
+  // Create OMR_Data_Sync folder at root
+  const createRes = await fetch('https://www.googleapis.com/drive/v3/files?fields=id,name', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({
+      name: OMR_SYNC_FOLDER_NAME,
+      mimeType: DRIVE_FOLDER_MIME,
+      parents: ['root']
+    })
+  });
+
+  if (!createRes.ok) {
+    await handleDriveResponseError(
+      createRes,
+      `Không thể tạo thư mục ${OMR_SYNC_FOLDER_NAME} trên Google Drive.`,
+      false
+    );
+  }
+
+  const created = await createRes.json();
+  const newFolderId: string = created.id;
+  syncFolderIdByUid.set(uid, newFolderId);
+  return newFolderId;
+}
+
+function sanitizeSyncFilePart(val: string, maxLen: number = 32): string {
+  const cleaned = (val || 'item')
+    .trim()
+    .replace(/[\\/:*?"<>|]/g, '_')
+    .replace(/\s+/g, '_');
+  return cleaned.length > maxLen ? cleaned.slice(0, maxLen) : cleaned || 'item';
+}
+
+function buildSyncImageFileName(record: GradedRecord): string {
+  const cls = sanitizeSyncFilePart(record.className || 'Lop', 20);
+  const name = sanitizeSyncFilePart(record.studentName || 'HocSinh', 30);
+  const code = sanitizeSyncFilePart(record.examCode || '101', 12);
+  const recId = sanitizeSyncFilePart(record.id, 48);
+  return `${cls}_${name}_Ma${code}_${recId}.jpg`;
+}
+
+/**
+ * Uploads a compressed JPEG exam image into OMR_Data_Sync on the signed-in user's Google Drive,
+ * returning the newly assigned Drive fileId.
+ */
+export async function uploadExamImageToSyncDrive(
+  record: GradedRecord,
+  imageBlob: Blob,
+  folderId: string
+): Promise<string> {
+  const fileName = buildSyncImageFileName(record);
+  const boundary = '-------omrsync314159265358979';
+
+  const sendUpload = async (token: string, targetFolderId: string): Promise<Response> => {
+    const metadata = {
+      name: fileName,
+      mimeType: 'image/jpeg',
+      parents: [targetFolderId]
+    };
+    const metaPart =
+      `\r\n--${boundary}\r\n` +
+      'Content-Type: application/json; charset=UTF-8\r\n\r\n' +
+      JSON.stringify(metadata) +
+      `\r\n--${boundary}\r\n` +
+      'Content-Type: image/jpeg\r\n\r\n';
+    const closePart = `\r\n--${boundary}--`;
+    const body = new Blob([metaPart, imageBlob, closePart], {
+      type: `multipart/related; boundary=${boundary}`
+    });
+
+    return fetch(
+      'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name',
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': `multipart/related; boundary=${boundary}`
+        },
+        body
+      }
+    );
+  };
+
+  const uid = auth.currentUser?.uid || 'default';
+  let activeFolderId = folderId;
+  let token = await requirePrimarySyncToken(true);
+  let res = await sendUpload(token, activeFolderId);
+
+  if (!res.ok) {
+    const errBody = await res.json().catch(() => ({}));
+    if (isDriveAuthFailureStatus(res.status, errBody)) {
+      invalidatePrimaryAccessToken();
+      token = await requirePrimarySyncToken(true);
+      res = await sendUpload(token, activeFolderId);
+    } else if (res.status === 404) {
+      // Folder may have been deleted manually on Drive; recreate once
+      syncFolderIdByUid.delete(uid);
+      activeFolderId = await getOrCreateSyncFolder(true);
+      res = await sendUpload(token, activeFolderId);
+    } else {
+      throw new Error(errBody?.error?.message || `Không thể tải ảnh bài "${record.studentName}" lên Google Drive.`);
+    }
+  }
+
+  if (!res.ok) {
+    await handleDriveResponseError(
+      res,
+      `Lỗi tải ảnh bài "${record.studentName}" lên Google Drive.`,
+      false
+    );
+  }
+
+  const data = await res.json();
+  if (!data?.id) {
+    throw new Error('Google Drive không trả về fileId sau khi tải ảnh.');
+  }
+  return String(data.id);
+}
+
+/**
+ * Downloads a synced exam sheet image by Drive fileId using REST API v3 and returns a Data URL.
+ * Returns null if the file is missing (404) or if non-interactive mode lacks an active token.
+ */
+export async function downloadSyncedExamImageFromDrive(
+  driveFileId: string,
+  interactive: boolean = false
+): Promise<string | null> {
+  if (!driveFileId || !driveFileId.trim()) return null;
+  let token = await acquirePrimarySyncToken(interactive);
+  if (!token) return null;
+
+  const fetchMedia = (accessToken: string) =>
+    fetch(
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(driveFileId.trim())}?alt=media&acknowledgeAbuse=true`,
+      {
+        headers: {
+          Authorization: `Bearer ${accessToken}`
+        }
+      }
+    );
+
+  let res = await fetchMedia(token);
+
+  if (!res.ok) {
+    if (res.status === 404) {
+      return null;
+    }
+    const errBody = await res.json().catch(() => ({}));
+    if (isDriveAuthFailureStatus(res.status, errBody)) {
+      invalidatePrimaryAccessToken();
+      if (!interactive) {
+        return null;
+      }
+      token = await acquirePrimarySyncToken(true);
+      if (!token) return null;
+      res = await fetchMedia(token);
+      if (!res.ok) {
+        if (res.status === 404) return null;
+        await handleDriveResponseError(res, 'Không thể tải ảnh bài thi từ Google Drive.', false);
+      }
+    } else {
+      throw new Error(errBody?.error?.message || 'Lỗi tải ảnh bài thi từ Google Drive.');
+    }
+  }
+
+  const blob = await res.blob();
+  if (!blob || blob.size === 0) return null;
+  return await blobToDataUrl(blob);
+}
+

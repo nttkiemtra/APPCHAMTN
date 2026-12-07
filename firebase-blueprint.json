@@ -71,6 +71,7 @@
         "breakdownP4": { "type": "array" },
         "aiFeedback": { "type": "object" },
         "syncedToCloud": { "type": "boolean" },
+        "driveFileId": { "type": "string", "maxLength": 256 },
         "sheetFingerprint": { "type": "string", "maxLength": 256 },
         "gradingStatus": { "type": "string", "enum": ["ok", "error"] },
         "gradingError": { "type": "string", "maxLength": 512 },
