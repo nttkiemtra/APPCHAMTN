@@ -233,7 +233,15 @@ export async function listDriveItems(options: {
   };
 }
 
-export async function downloadDriveFileAsFile(item: DriveItem): Promise<File> {
+export interface DriveDownloadProgress {
+  loadedBytes: number;
+  totalBytes?: number;
+}
+
+export async function downloadDriveFileAsFile(
+  item: DriveItem,
+  onProgress?: (progress: DriveDownloadProgress) => void
+): Promise<File> {
   const token = await requireBrowseToken();
   const targetId =
     item.mimeType === DRIVE_SHORTCUT_MIME && item.shortcutDetails?.targetId
@@ -241,7 +249,7 @@ export async function downloadDriveFileAsFile(item: DriveItem): Promise<File> {
       : item.id;
 
   const response = await fetch(
-    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(targetId)}?alt=media&supportsAllDrives=true`,
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(targetId)}?alt=media&supportsAllDrives=true&acknowledgeAbuse=true`,
     {
       headers: {
         Authorization: `Bearer ${token}`
@@ -253,7 +261,50 @@ export async function downloadDriveFileAsFile(item: DriveItem): Promise<File> {
     await handleDriveResponseError(response, `Không thể tải tệp "${item.name}" từ Google Drive`, true);
   }
 
-  const blob = await response.blob();
+  const headerLength = Number(response.headers.get('Content-Length') || item.size || 0);
+  const totalBytes = Number.isFinite(headerLength) && headerLength > 0 ? headerLength : undefined;
+
+  let blob: Blob;
+  if (response.body && typeof response.body.getReader === 'function') {
+    const reader = response.body.getReader();
+    const chunks: BlobPart[] = [];
+    let loadedBytes = 0;
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value && value.byteLength > 0) {
+        chunks.push(value.slice());
+        loadedBytes += value.byteLength;
+        onProgress?.({ loadedBytes, totalBytes });
+      }
+    }
+
+    const effectiveResponseMime =
+      getEffectiveDriveMimeType(item) ||
+      response.headers.get('Content-Type') ||
+      (item.name.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'image/jpeg');
+    blob = new Blob(chunks, { type: effectiveResponseMime });
+  } else {
+    blob = await response.blob();
+    onProgress?.({ loadedBytes: blob.size, totalBytes: totalBytes ?? blob.size });
+  }
+
+  if (!blob || blob.size === 0) {
+    throw new Error(`Tệp "${item.name}" tải từ Google Drive bị rỗng (0 byte).`);
+  }
+
+  // Verify downloaded PDF is genuinely a PDF rather than an HTML error/warning page
+  if (isDrivePdf(item)) {
+    const headText = await blob.slice(0, 1024).text().catch(() => '');
+    const trimmedHead = headText.trimStart().toLowerCase();
+    if (!headText.includes('%PDF-') && (trimmedHead.startsWith('<!doctype') || trimmedHead.startsWith('<html'))) {
+      throw new Error(
+        `Không thể tải nội dung PDF "${item.name}" từ Google Drive (máy chủ trả về trang HTML thay vì dữ liệu PDF). Vui lòng kiểm tra quyền truy cập tệp hoặc bấm "Đổi Drive khác" để cấp lại quyền.`
+      );
+    }
+  }
+
   const effectiveMime =
     getEffectiveDriveMimeType(item) ||
     blob.type ||

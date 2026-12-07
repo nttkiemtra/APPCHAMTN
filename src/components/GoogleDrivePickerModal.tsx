@@ -103,6 +103,7 @@ export const GoogleDrivePickerModal: React.FC<GoogleDrivePickerModalProps> = ({
   const [selectedMap, setSelectedMap] = useState<Record<string, DriveItem>>({});
   const [isDownloading, setIsDownloading] = useState(false);
   const [downloadProgress, setDownloadProgress] = useState<string>('');
+  const [downloadPercent, setDownloadPercent] = useState<number | null>(null);
 
   const currentFolder = breadcrumbs[breadcrumbs.length - 1] || { id: 'root', name: 'Drive của tôi' };
 
@@ -182,6 +183,7 @@ export const GoogleDrivePickerModal: React.FC<GoogleDrivePickerModalProps> = ({
     if (!isOpen) {
       setSelectedMap({});
       setDownloadProgress('');
+      setDownloadPercent(null);
       setIsDownloading(false);
       setErrorMsg(null);
     }
@@ -315,18 +317,32 @@ export const GoogleDrivePickerModal: React.FC<GoogleDrivePickerModalProps> = ({
     if (itemsToDownload.length === 0 || isDownloading) return;
     setIsDownloading(true);
     setErrorMsg(null);
+    setDownloadPercent(0);
     const downloadedFiles: File[] = [];
 
     try {
       for (let i = 0; i < itemsToDownload.length; i++) {
         const item = itemsToDownload[i];
-        setDownloadProgress(
-          isVi
-            ? `Đang tải từ Drive (${i + 1}/${itemsToDownload.length}): "${item.name}"...`
-            : `Downloading (${i + 1}/${itemsToDownload.length}): "${item.name}"...`
-        );
-        const file = await downloadDriveFileAsFile(item);
+        const prefix = isVi
+          ? `Đang tải từ Drive (${i + 1}/${itemsToDownload.length}): "${item.name}"`
+          : `Downloading (${i + 1}/${itemsToDownload.length}): "${item.name}"`;
+        setDownloadProgress(`${prefix}...`);
+
+        const file = await downloadDriveFileAsFile(item, ({ loadedBytes, totalBytes }) => {
+          const loadedMb = (loadedBytes / (1024 * 1024)).toFixed(1);
+          if (totalBytes && totalBytes > 0) {
+            const totalMb = (totalBytes / (1024 * 1024)).toFixed(1);
+            const fileRatio = Math.min(1, loadedBytes / totalBytes);
+            const overallPct = Math.round(((i + fileRatio) / itemsToDownload.length) * 100);
+            setDownloadPercent(overallPct);
+            setDownloadProgress(`${prefix} — ${loadedMb}/${totalMb} MB (${Math.round(fileRatio * 100)}%)`);
+          } else {
+            setDownloadProgress(`${prefix} — ${loadedMb} MB...`);
+          }
+        });
+
         downloadedFiles.push(file);
+        setDownloadPercent(Math.round(((i + 1) / itemsToDownload.length) * 100));
       }
 
       onFilesSelected(downloadedFiles);
@@ -341,19 +357,20 @@ export const GoogleDrivePickerModal: React.FC<GoogleDrivePickerModalProps> = ({
     } finally {
       setIsDownloading(false);
       setDownloadProgress('');
+      setDownloadPercent(null);
     }
   };
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-4"
+      className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4"
       onClick={e => {
         if (e.target === e.currentTarget && !isDownloading) onClose();
       }}
     >
-      <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-3xl max-h-[88vh] flex flex-col overflow-hidden">
+      <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-3xl max-h-[92dvh] flex flex-col overflow-hidden">
         {/* Header */}
-        <div className="px-4 py-3.5 sm:px-5 border-b border-slate-200 flex items-center justify-between gap-3 bg-slate-50/80">
+        <div className="shrink-0 px-4 py-3 sm:px-5 border-b border-slate-200 flex items-center justify-between gap-3 bg-slate-50/80">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-9 h-9 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0 shadow-xs">
               <Cloud className="w-5 h-5" />
@@ -388,7 +405,7 @@ export const GoogleDrivePickerModal: React.FC<GoogleDrivePickerModalProps> = ({
 
         {/* Connected Google Drive Account Bar + Switch Drive Account Button */}
         {!needsDriveAuth && (
-          <div className="px-4 py-2 sm:px-5 bg-blue-50/70 border-b border-blue-100 flex flex-wrap items-center justify-between gap-2">
+          <div className="shrink-0 px-4 py-2 sm:px-5 bg-blue-50/70 border-b border-blue-100 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
               {driveAccount?.photoURL ? (
                 <img
@@ -433,7 +450,7 @@ export const GoogleDrivePickerModal: React.FC<GoogleDrivePickerModalProps> = ({
 
         {/* Navigation Tabs & Search */}
         {!needsDriveAuth && (
-          <div className="px-4 py-2.5 sm:px-5 border-b border-slate-200 space-y-2.5 bg-white">
+          <div className="shrink-0 px-4 py-2.5 sm:px-5 border-b border-slate-200 space-y-2 bg-white">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="inline-flex flex-wrap bg-slate-100 p-1 rounded-xl gap-1">
                 <button
@@ -568,14 +585,41 @@ export const GoogleDrivePickerModal: React.FC<GoogleDrivePickerModalProps> = ({
           </div>
         )}
 
+        {/* Sticky Error / Download Progress Banner */}
+        {(errorMsg || isDownloading) && (
+          <div className="shrink-0 px-4 pt-3 sm:px-5 space-y-2 bg-slate-50/40">
+            {errorMsg && (
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+                <span className="flex-1">{errorMsg}</span>
+              </div>
+            )}
+            {isDownloading && (
+              <div className="p-3 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-900 text-xs space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-2 font-bold min-w-0">
+                    <Loader2 className="w-4 h-4 animate-spin text-indigo-600 shrink-0" />
+                    <span className="truncate">{downloadProgress || (isVi ? 'Đang tải tệp từ Google Drive...' : 'Downloading from Google Drive...')}</span>
+                  </span>
+                  {downloadPercent !== null && (
+                    <span className="font-black text-indigo-700 tabular-nums shrink-0">{downloadPercent}%</span>
+                  )}
+                </div>
+                {downloadPercent !== null && (
+                  <div className="w-full h-1.5 bg-indigo-200 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-indigo-600 transition-all duration-200"
+                      style={{ width: `${Math.max(4, downloadPercent)}%` }}
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Main Content */}
-        <div className="flex-1 overflow-y-auto p-4 sm:p-5 bg-slate-50/40 min-h-[280px]">
-          {errorMsg && (
-            <div className="mb-3 p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-start gap-2">
-              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
-              <span>{errorMsg}</span>
-            </div>
-          )}
+        <div className="flex-1 min-h-0 overflow-y-auto p-3.5 sm:p-5 bg-slate-50/40">
 
           {needsDriveAuth ? (
             <div className="py-10 px-4 text-center max-w-md mx-auto space-y-4">
@@ -820,8 +864,8 @@ export const GoogleDrivePickerModal: React.FC<GoogleDrivePickerModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="px-4 py-3 sm:px-5 border-t border-slate-200 bg-white flex flex-wrap items-center justify-between gap-2">
-          <div className="text-xs text-slate-600 min-w-0 truncate">
+        <div className="shrink-0 px-4 py-3 sm:px-5 border-t border-slate-200 bg-white flex flex-wrap items-center justify-between gap-2">
+          <div className="text-xs text-slate-600 min-w-0 truncate flex-1">
             {isDownloading ? (
               <span className="inline-flex items-center gap-1.5 font-semibold text-indigo-700">
                 <Loader2 className="w-4 h-4 animate-spin shrink-0" />
@@ -842,7 +886,7 @@ export const GoogleDrivePickerModal: React.FC<GoogleDrivePickerModalProps> = ({
             )}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={onClose}
@@ -858,11 +902,19 @@ export const GoogleDrivePickerModal: React.FC<GoogleDrivePickerModalProps> = ({
                 disabled={selectedItems.length === 0 || isDownloading}
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs transition disabled:opacity-40"
               >
-                <Download className="w-3.5 h-3.5" />
+                {isDownloading ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Download className="w-3.5 h-3.5" />
+                )}
                 <span>
-                  {isVi
-                    ? `Mở & Chấm (${selectedItems.length})`
-                    : `Open & Grade (${selectedItems.length})`}
+                  {isDownloading
+                    ? isVi
+                      ? 'Đang tải...'
+                      : 'Downloading...'
+                    : isVi
+                      ? `Mở & Chấm (${selectedItems.length})`
+                      : `Open & Grade (${selectedItems.length})`}
                 </span>
               </button>
             )}

@@ -2022,66 +2022,101 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
         : `Reading ${files.length} exam file(s)...`
     );
 
-    try {
-      const addedItems: BatchItem[] = [];
+    const existingQueue = appendMode && batchQueue.length > 0 ? [...batchQueue] : [];
+    const baseStartIdx = existingQueue.length;
+    const accumulatedQueue: BatchItem[] = [...existingQueue];
+    let totalNewPages = 0;
+    let firstNewLoaded = false;
+    const fileErrors: string[] = [];
 
+    if (!appendMode) {
+      batchSavedMapRef.current = {};
+      setSaveNotice(null);
+    }
+
+    try {
       for (let fIdx = 0; fIdx < files.length; fIdx++) {
         const file = files[fIdx];
         const hintExamCode = inferExamCodeFromFileName(file.name);
+        const fileItems: BatchItem[] = [];
 
-        if (await isPdfFile(file)) {
-          setProcessingMsg(
-            isVi
-              ? `Đang mở tệp PDF (${fIdx + 1}/${files.length}): "${file.name}"...`
-              : `Opening PDF (${fIdx + 1}/${files.length}): "${file.name}"...`
-          );
-          const pdfPages = await extractPagesFromPdf(file, (curr, total) => {
+        try {
+          if (await isPdfFile(file)) {
             setProcessingMsg(
               isVi
-                ? `Tệp ${fIdx + 1}/${files.length} ("${file.name}"): trích xuất trang ${curr}/${total}...`
-                : `File ${fIdx + 1}/${files.length} ("${file.name}"): page ${curr}/${total}...`
+                ? `Đang mở tệp PDF (${fIdx + 1}/${files.length}): "${file.name}"...`
+                : `Opening PDF (${fIdx + 1}/${files.length}): "${file.name}"...`
             );
-          });
+            const pdfPages = await extractPagesFromPdf(file, (curr, total) => {
+              setProcessingMsg(
+                isVi
+                  ? `Tệp ${fIdx + 1}/${files.length} ("${file.name}"): đang trích xuất trang ${curr}/${total}...`
+                  : `File ${fIdx + 1}/${files.length} ("${file.name}"): extracting page ${curr}/${total}...`
+              );
+            });
 
-          for (const page of pdfPages) {
-            addedItems.push({
-              name: page.name,
-              dataUrl: page.dataUrl,
+            for (const page of pdfPages) {
+              fileItems.push({
+                name: page.name,
+                dataUrl: page.dataUrl,
+                sourceFileName: file.name,
+                hintExamCode
+              });
+            }
+          } else {
+            // Regular image file
+            const dataUrl = await new Promise<string>((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onload = ev => resolve(ev.target?.result as string);
+              reader.onerror = () => reject(new Error(`Không thể đọc ảnh "${file.name}"`));
+              reader.readAsDataURL(file);
+            });
+            fileItems.push({
+              name: file.name.replace(/\.[^/.]+$/, ''),
+              dataUrl,
               sourceFileName: file.name,
               hintExamCode
             });
           }
-        } else {
-          // Regular image file
-          const dataUrl = await new Promise<string>((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = ev => resolve(ev.target?.result as string);
-            reader.onerror = () => reject(new Error(`Không thể đọc ảnh "${file.name}"`));
-            reader.readAsDataURL(file);
-          });
-          addedItems.push({
-            name: file.name.replace(/\.[^/.]+$/, ''),
-            dataUrl,
-            sourceFileName: file.name,
-            hintExamCode
-          });
+
+          if (fileItems.length > 0) {
+            accumulatedQueue.push(...fileItems);
+            totalNewPages += fileItems.length;
+            const snapshotQueue = [...accumulatedQueue];
+            setBatchQueue(snapshotQueue);
+
+            if (!firstNewLoaded) {
+              firstNewLoaded = true;
+              const startIdx = appendMode ? baseStartIdx : 0;
+              setBatchIdx(startIdx);
+              loadBatchItem(startIdx, snapshotQueue);
+            }
+          }
+        } catch (fileErr: any) {
+          console.error(`Error extracting file "${file.name}":`, fileErr);
+          fileErrors.push(`"${file.name}": ${fileErr?.message || fileErr}`);
         }
       }
 
-      if (addedItems.length > 0) {
-        if (appendMode && batchQueue.length > 0) {
-          const combined = [...batchQueue, ...addedItems];
-          const firstNewIdx = batchQueue.length;
-          setBatchQueue(combined);
-          loadBatchItem(firstNewIdx, combined);
-        } else {
-          batchSavedMapRef.current = {};
-          setSaveNotice(null);
-          setBatchQueue(addedItems);
-          setBatchIdx(0);
-          loadBatchItem(0, addedItems);
-        }
+      if (totalNewPages > 0) {
         playAudioFeedback('success', soundEnabled);
+      }
+
+      if (fileErrors.length > 0) {
+        appAlert(
+          isVi
+            ? `Không thể trích xuất ${fileErrors.length} tệp:\n${fileErrors.join('\n')}`
+            : `Failed to extract ${fileErrors.length} file(s):\n${fileErrors.join('\n')}`,
+          'error',
+          isVi ? 'Lỗi đọc tệp bài thi' : 'File Extraction Error'
+        );
+      } else if (totalNewPages === 0) {
+        appAlert(
+          isVi
+            ? 'Không trích xuất được trang bài làm nào từ tệp đã chọn.'
+            : 'No exam sheet pages were extracted from the selected files.',
+          'warning'
+        );
       }
     } catch (err: any) {
       console.error('File upload error:', err);
@@ -2114,6 +2149,12 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
     const img = new Image();
     img.onload = () => {
       processImageSource(img, item.name, item.hintExamCode, matchingSaved);
+    };
+    img.onerror = () => {
+      appToast(
+        isVi ? `Không thể hiển thị trang "${item.name}".` : `Failed to load page "${item.name}".`,
+        'error'
+      );
     };
     img.src = item.dataUrl;
   };

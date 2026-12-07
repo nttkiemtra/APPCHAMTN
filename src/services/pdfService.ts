@@ -17,32 +17,40 @@ export interface ExtractedPdfPage {
 }
 
 export async function isPdfFile(file: File): Promise<boolean> {
-  return file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+  if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
+    return true;
+  }
+  try {
+    const head = await file.slice(0, 16).text();
+    return head.includes('%PDF-');
+  } catch {
+    return false;
+  }
 }
 
 /**
  * Ensures PDF.js library is loaded and ready on the window.
- * Supports CDN and local vendor fallback with inline script detection.
+ * Prefers same-origin bundled /vendor/pdf.min.js (zero CORS/CDN block risk) with CDN fallback.
  */
 export async function ensurePdfJsLoaded(): Promise<any> {
   if (typeof window !== 'undefined' && window.pdfjsLib) {
-    configureWorker(window.pdfjsLib);
+    configureWorker(window.pdfjsLib, '/vendor/pdf.worker.min.js');
     return window.pdfjsLib;
   }
 
   return new Promise((resolve, reject) => {
-    // Check if already injected
-    if (document.querySelector('script[data-pdfjs="loaded"]')) {
+    const existingScript = document.querySelector('script[data-pdfjs="loaded"]');
+    if (existingScript) {
       let checks = 0;
       const interval = setInterval(() => {
         checks++;
         if (window.pdfjsLib) {
           clearInterval(interval);
-          configureWorker(window.pdfjsLib);
+          configureWorker(window.pdfjsLib, '/vendor/pdf.worker.min.js');
           resolve(window.pdfjsLib);
-        } else if (checks > 30) {
+        } else if (checks > 40) {
           clearInterval(interval);
-          reject(new Error('Thư viện PDF.js mất quá nhiều thời gian để khởi động.'));
+          loadCdnFallback(resolve, reject);
         }
       }, 100);
       return;
@@ -50,32 +58,30 @@ export async function ensurePdfJsLoaded(): Promise<any> {
 
     const script = document.createElement('script');
     script.setAttribute('data-pdfjs', 'loaded');
-    script.src = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js';
+    script.src = '/vendor/pdf.min.js';
 
     script.onload = () => {
       if (window.pdfjsLib) {
-        configureWorker(window.pdfjsLib);
+        configureWorker(window.pdfjsLib, '/vendor/pdf.worker.min.js');
         resolve(window.pdfjsLib);
       } else {
-        // Fallback to local vendor file
-        loadLocalFallback(resolve, reject);
+        loadCdnFallback(resolve, reject);
       }
     };
 
     script.onerror = () => {
-      loadLocalFallback(resolve, reject);
+      loadCdnFallback(resolve, reject);
     };
 
     document.head.appendChild(script);
   });
 }
 
-function configureWorker(pdfjs: any) {
+function configureWorker(pdfjs: any, preferredWorkerSrc: string) {
   try {
     if (pdfjs && pdfjs.GlobalWorkerOptions) {
       if (!pdfjs.GlobalWorkerOptions.workerSrc) {
-        pdfjs.GlobalWorkerOptions.workerSrc =
-          'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+        pdfjs.GlobalWorkerOptions.workerSrc = preferredWorkerSrc;
       }
     }
   } catch (e) {
@@ -83,15 +89,16 @@ function configureWorker(pdfjs: any) {
   }
 }
 
-function loadLocalFallback(resolve: (val: any) => void, reject: (err: any) => void) {
+function loadCdnFallback(resolve: (val: any) => void, reject: (err: any) => void) {
   const fallback = document.createElement('script');
-  fallback.src = '/vendor/pdf.min.js';
+  fallback.src = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js';
   fallback.onload = () => {
     if (window.pdfjsLib) {
       try {
-        window.pdfjsLib.GlobalWorkerOptions.workerSrc = '/vendor/pdf.worker.min.js';
+        window.pdfjsLib.GlobalWorkerOptions.workerSrc =
+          'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
       } catch (e) {
-        console.warn('Local worker note:', e);
+        console.warn('CDN worker note:', e);
       }
       resolve(window.pdfjsLib);
     } else {
@@ -115,15 +122,27 @@ export async function extractPagesFromPdf(
   }
 
   const arrayBuffer = await file.arrayBuffer();
+  const pdfBytes = new Uint8Array(arrayBuffer);
 
-  const loadingTask = pdfjs.getDocument({
-    data: arrayBuffer,
-    cMapUrl: 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/cmaps/',
-    cMapPacked: true,
-    isEvalSupported: false
-  });
+  const openDocument = async (disableWorker: boolean) => {
+    const loadingTask = pdfjs.getDocument({
+      data: pdfBytes,
+      cMapUrl: 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/cmaps/',
+      cMapPacked: true,
+      isEvalSupported: false,
+      disableWorker
+    });
+    return await loadingTask.promise;
+  };
 
-  const pdf = await loadingTask.promise;
+  let pdf: any;
+  try {
+    pdf = await openDocument(false);
+  } catch (workerErr) {
+    console.warn('PDF worker init failed, retrying on main thread:', workerErr);
+    pdf = await openDocument(true);
+  }
+
   const numPages: number = pdf.numPages;
 
   if (numPages <= 0) {
@@ -133,7 +152,7 @@ export async function extractPagesFromPdf(
   const baseName = file.name.replace(/\.[^/.]+$/, '');
   const pages: ExtractedPdfPage[] = [];
 
-  // Single shared canvas to prevent iOS Safari memory exhaustion
+  // Single shared canvas to prevent browser / iOS Safari memory exhaustion
   const canvas = document.createElement('canvas');
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
 
@@ -151,13 +170,17 @@ export async function extractPagesFromPdf(
       try {
         const rawViewport = page.getViewport({ scale: 1.0 });
 
-        // Target ~1600px width so even OMR headers occupying top 30% of an A4 page keep crisp corner markers & bubbles
+        // Scale UP low-DPI PDFs or scale DOWN ultra-high-DPI scanned PDFs (e.g. 2480x3508pt)
+        // so canvas stays crisp (~1600px wide, max 2400px tall) without blowing browser memory.
         const targetWidth = 1600;
-        const safeScale = Math.min(2.4, Math.max(1.0, targetWidth / Math.max(rawViewport.width, 1.0)));
+        const maxHeight = 2400;
+        const widthScale = targetWidth / Math.max(rawViewport.width, 1.0);
+        const heightScale = maxHeight / Math.max(rawViewport.height, 1.0);
+        const safeScale = Math.min(2.4, Math.max(0.25, Math.min(widthScale, heightScale)));
         const viewport = page.getViewport({ scale: safeScale });
 
-        canvas.width = Math.floor(viewport.width);
-        canvas.height = Math.floor(viewport.height);
+        canvas.width = Math.max(1, Math.floor(viewport.width));
+        canvas.height = Math.max(1, Math.floor(viewport.height));
 
         // Paint opaque white background first so transparent PDFs never turn black in JPEG
         ctx.save();
@@ -171,6 +194,9 @@ export async function extractPagesFromPdf(
         }).promise;
 
         const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+        if (!dataUrl || dataUrl === 'data:,') {
+          throw new Error(`Không thể xuất ảnh trang ${pageNum}/${numPages} (có thể do thiếu bộ nhớ trình duyệt).`);
+        }
 
         pages.push({
           name: `${baseName}_Trang_${pageNum}`,
@@ -183,8 +209,13 @@ export async function extractPagesFromPdf(
           page.cleanup();
         }
       }
+
+      // Yield briefly to keep progress UI responsive on large multi-page PDFs
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
     }
   } finally {
+    canvas.width = 0;
+    canvas.height = 0;
     if (typeof pdf.destroy === 'function') {
       await pdf.destroy();
     }
