@@ -84,6 +84,9 @@ export const WORKSPACE_SCOPES = [
   'https://www.googleapis.com/auth/drive.readonly'
 ];
 
+// Minimal non-sensitive scope needed for OMR_Data_Sync folder & synced exam image upload/restore
+export const DRIVE_SYNC_SCOPE = 'https://www.googleapis.com/auth/drive.file';
+
 const provider = new GoogleAuthProvider();
 WORKSPACE_SCOPES.forEach(scope => provider.addScope(scope));
 provider.setCustomParameters({ prompt: 'select_account' });
@@ -256,13 +259,17 @@ export const connectDriveAccount = async (): Promise<{
     if (
       error?.code === 'auth/popup-blocked' ||
       error?.code === 'auth/popup-closed-by-user' ||
-      error?.code === 'auth/cancelled-popup-request'
+      error?.code === 'auth/cancelled-popup-request' ||
+      error?.code === 'auth/user-cancelled'
     ) {
       return {
         accessToken: null,
         account: null,
         popupBlocked: true,
-        error: 'Cửa sổ chọn tài khoản Google đã bị đóng hoặc chặn.'
+        error:
+          error?.code === 'auth/user-cancelled'
+            ? 'Quyền truy cập Google Drive chưa được cấp (bạn đã hủy hoặc chưa tích chọn quyền Drive).'
+            : 'Cửa sổ chọn tài khoản Google đã bị đóng hoặc chặn.'
       };
     }
     console.warn('Connect Drive account failed:', error?.message || error);
@@ -278,13 +285,41 @@ export const getAccessToken = async (): Promise<string | null> => {
   return cachedAccessToken;
 };
 
-export const getPrimaryAccessToken = (): string | null => {
-  if (!cachedAccessToken || !auth.currentUser) return null;
-  const curEmail = auth.currentUser.email?.toLowerCase();
-  if (cachedAccessTokenEmail && curEmail && cachedAccessTokenEmail !== curEmail) {
-    return null;
+export class DriveSyncAuthError extends Error {
+  code: 'CANCELLED' | 'POPUP_BLOCKED' | 'USER_MISMATCH' | 'UNAUTHORIZED_DOMAIN' | 'AUTH_ERROR';
+  constructor(
+    code: 'CANCELLED' | 'POPUP_BLOCKED' | 'USER_MISMATCH' | 'UNAUTHORIZED_DOMAIN' | 'AUTH_ERROR',
+    message: string
+  ) {
+    super(message);
+    this.name = 'DriveSyncAuthError';
+    this.code = code;
   }
-  return cachedAccessToken;
+}
+
+export const getPrimaryAccessToken = (): string | null => {
+  if (!auth.currentUser) return null;
+  const curEmail = auth.currentUser.email?.toLowerCase();
+
+  if (cachedAccessToken) {
+    if (!cachedAccessTokenEmail || !curEmail || cachedAccessTokenEmail === curEmail) {
+      return cachedAccessToken;
+    }
+  }
+
+  // Also reuse in-memory driveAccessToken if it belongs to the same signed-in teacher email
+  if (
+    driveAccessToken &&
+    driveAccountInfo?.email &&
+    curEmail &&
+    driveAccountInfo.email.toLowerCase() === curEmail
+  ) {
+    cachedAccessToken = driveAccessToken;
+    cachedAccessTokenEmail = curEmail;
+    return cachedAccessToken;
+  }
+
+  return null;
 };
 
 export const invalidatePrimaryAccessToken = () => {
@@ -296,8 +331,8 @@ export const invalidatePrimaryAccessToken = () => {
 };
 
 /**
- * Ensures a valid Google Drive OAuth token belonging strictly to the currently signed-in
- * Firebase Gmail account (for automatic OMR_Data_Sync backup/restore).
+ * Ensures a valid Google Drive OAuth token (drive.file) belonging strictly to the currently
+ * signed-in Firebase Gmail account for automatic OMR_Data_Sync backup/restore.
  * When interactive === false (e.g. silent mount restore), returns null instead of opening popups.
  */
 export const reauthorizePrimaryDriveToken = async (
@@ -308,11 +343,14 @@ export const reauthorizePrimaryDriveToken = async (
   if (!auth.currentUser || !interactive) return null;
 
   const primaryProvider = new GoogleAuthProvider();
-  WORKSPACE_SCOPES.forEach(scope => primaryProvider.addScope(scope));
-  primaryProvider.setCustomParameters({
-    ...(auth.currentUser.email ? { login_hint: auth.currentUser.email } : {}),
-    prompt: 'consent'
-  });
+  // Request only minimal drive.file scope (non-sensitive) for OMR_Data_Sync to avoid
+  // triggering restricted drive.readonly consent blocks during automatic cloud sync.
+  primaryProvider.addScope(DRIVE_SYNC_SCOPE);
+  if (auth.currentUser.email) {
+    primaryProvider.setCustomParameters({
+      login_hint: auth.currentUser.email
+    });
+  }
 
   try {
     const result = await reauthenticateWithPopup(auth.currentUser, primaryProvider);
@@ -320,7 +358,8 @@ export const reauthorizePrimaryDriveToken = async (
     const token = credential?.accessToken || null;
     if (token) {
       cachedAccessToken = token;
-      cachedAccessTokenEmail = result.user.email?.toLowerCase() || auth.currentUser.email?.toLowerCase() || null;
+      cachedAccessTokenEmail =
+        result.user.email?.toLowerCase() || auth.currentUser.email?.toLowerCase() || null;
       if (
         !driveAccountInfo ||
         (cachedAccessTokenEmail && driveAccountInfo.email.toLowerCase() === cachedAccessTokenEmail)
@@ -337,21 +376,40 @@ export const reauthorizePrimaryDriveToken = async (
     }
     return token;
   } catch (error: any) {
-    if (
-      error?.code === 'auth/popup-blocked' ||
-      error?.code === 'auth/popup-closed-by-user' ||
-      error?.code === 'auth/cancelled-popup-request'
-    ) {
-      throw new Error(
-        'Cửa sổ cấp quyền Google Drive bị đóng hoặc chặn. Vui lòng cho phép popup và bấm thử lại để đồng bộ ảnh.'
+    const code = error?.code || '';
+    if (code === 'auth/unauthorized-domain') {
+      const host = typeof window !== 'undefined' ? window.location.hostname : '';
+      throw new DriveSyncAuthError(
+        'UNAUTHORIZED_DOMAIN',
+        `Tên miền "${host}" chưa được thêm vào Authorized domains của Firebase Authentication.`
       );
     }
-    if (error?.code === 'auth/user-mismatch') {
-      throw new Error(
+    if (code === 'auth/user-cancelled') {
+      throw new DriveSyncAuthError(
+        'CANCELLED',
+        `Chưa hoàn tất cấp quyền Google Drive cho ${auth.currentUser?.email || 'tài khoản đang đăng nhập'} (bạn đã bấm Hủy hoặc Google từ chối cấp quyền). Vui lòng mở popup, chọn đúng Gmail đang đăng nhập và tích chọn quyền truy cập Google Drive (nếu hiện cảnh báo chưa xác minh hãy chọn "Nâng cao" → "Đi tới ứng dụng").`
+      );
+    }
+    if (
+      code === 'auth/popup-blocked' ||
+      code === 'auth/popup-closed-by-user' ||
+      code === 'auth/cancelled-popup-request'
+    ) {
+      throw new DriveSyncAuthError(
+        'POPUP_BLOCKED',
+        'Cửa sổ cấp quyền Google Drive bị đóng hoặc chặn. Vui lòng cho phép popup trình duyệt và bấm thử lại để đồng bộ ảnh.'
+      );
+    }
+    if (code === 'auth/user-mismatch') {
+      throw new DriveSyncAuthError(
+        'USER_MISMATCH',
         `Vui lòng chọn đúng tài khoản Gmail đang đăng nhập (${auth.currentUser?.email || ''}) khi cấp quyền Google Drive.`
       );
     }
-    throw new Error(error?.message || 'Không thể cấp quyền truy cập Google Drive cho tài khoản hiện tại.');
+    throw new DriveSyncAuthError(
+      'AUTH_ERROR',
+      error?.message || 'Không thể cấp quyền truy cập Google Drive cho tài khoản hiện tại.'
+    );
   }
 };
 

@@ -35,7 +35,13 @@ interface SecurityTabProps {
   onImportArchive?: (file: File) => Promise<void> | void;
   onSyncToCloud?: (
     onProgress?: (info: CloudSyncProgressInfo) => void
-  ) => Promise<{ syncedSessions: number; syncedRecords: number; syncedImages: number; alreadyUpToDate: boolean } | null>;
+  ) => Promise<{
+    syncedSessions: number;
+    syncedRecords: number;
+    syncedImages: number;
+    alreadyUpToDate: boolean;
+    driveWarning?: string;
+  } | null>;
   onRestoreFromCloud?: (
     onProgress?: (info: CloudSyncProgressInfo) => void,
     options?: { interactiveDrive?: boolean }
@@ -46,6 +52,7 @@ interface SecurityTabProps {
     totalCloudSessions: number;
     totalCloudRecords: number;
     queuedDriveImages: number;
+    driveWarning?: string;
   } | null>;
   onOpenHistory?: () => void;
   onRequireAuth?: () => void;
@@ -144,6 +151,17 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
             : 'All sessions, scores, and exam images are already up to date!',
           'info'
         );
+      } else if (result.driveWarning) {
+        const hasCloudChanges =
+          result.syncedSessions > 0 || result.syncedRecords > 0 || result.syncedImages > 0;
+        const msg = hasCloudChanges
+          ? isVi
+            ? `Đã đồng bộ an toàn ${result.syncedSessions} đợt chấm và ${result.syncedRecords} bài thi lên Cloud Firestore!\n\nTuy nhiên phần tải ảnh lên Google Drive chưa hoàn tất:\n${result.driveWarning}`
+            : `Synced ${result.syncedSessions} session(s) and ${result.syncedRecords} record(s) to Firestore, but Google Drive image sync needs attention:\n${result.driveWarning}`
+          : isVi
+            ? `Dữ liệu điểm đã có trên Cloud Firestore, nhưng chưa tải được ảnh bài thi lên Google Drive:\n${result.driveWarning}`
+            : `Scores are on Cloud Firestore, but Google Drive image sync could not complete:\n${result.driveWarning}`;
+        appAlert(msg, 'warning', isVi ? 'Đồng bộ điểm thành công (chưa xong ảnh Drive)' : 'Drive Image Sync Needed');
       } else {
         const imgNote =
           result.syncedImages > 0 ? ` và ${result.syncedImages} ảnh bài thi (vào Google Drive OMR_Data_Sync)` : '';
@@ -204,6 +222,17 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
           'info',
           isVi ? 'Chưa có dữ liệu đám mây' : 'No Cloud Data'
         );
+      } else if (res.driveWarning) {
+        appAlert(
+          isVi
+            ? `Đã khôi phục ngay ${res.totalCloudSessions} đợt chấm và ${res.totalCloudRecords} bài thi từ Cloud Firestore vào Sổ Điểm!\n\nLưu ý tải ảnh Google Drive: ${res.driveWarning}\n(Bạn có thể mở Sổ Điểm ngay, hoặc bấm "Khôi Phục Về Máy" / mở từng bài thi để thử cấp quyền Drive tải ảnh sau.)`
+            : `Restored ${res.totalCloudSessions} session(s) and ${res.totalCloudRecords} record(s), but Drive image restore could not start:\n${res.driveWarning}`,
+          'warning',
+          isVi ? 'Đã khôi phục bảng điểm (chưa tải ảnh Drive)' : 'Scores Restored (Drive Pending)'
+        );
+        if (res.totalCloudRecords > 0 && onOpenHistory) {
+          onOpenHistory();
+        }
       } else {
         const driveBgText =
           res.queuedDriveImages > 0

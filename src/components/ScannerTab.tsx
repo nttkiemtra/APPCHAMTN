@@ -204,6 +204,8 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
     activeTemplate?.cameraSensitivity || getSavedCameraSensitivity()
   );
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
+  const [showSessionReviewPopover, setShowSessionReviewPopover] = useState(false);
+  const sessionReviewPopoverRef = useRef<HTMLDivElement | null>(null);
   const [selectedExamCode, setSelectedExamCode] = useState(activeSession ? activeSession.defaultCode : '101');
   const [isEditingSessionMeta, setIsEditingSessionMeta] = useState(false);
   const [editSessionName, setEditSessionName] = useState('');
@@ -230,6 +232,20 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
     document.addEventListener('mousedown', handleOutside);
     return () => document.removeEventListener('mousedown', handleOutside);
   }, [showExportMenu]);
+
+  useEffect(() => {
+    if (!showSessionReviewPopover) return;
+    const handleOutside = (ev: MouseEvent) => {
+      if (
+        sessionReviewPopoverRef.current &&
+        !sessionReviewPopoverRef.current.contains(ev.target as Node)
+      ) {
+        setShowSessionReviewPopover(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [showSessionReviewPopover]);
 
   const applyQuickSensitivityPreset = (preset: 'balanced' | 'faint_pencil' | 'high_contrast' | 'low_light') => {
     const map: Record<'balanced' | 'faint_pencil' | 'high_contrast' | 'low_light', CameraSensitivityConfig> = {
@@ -3527,13 +3543,37 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
     }
   };
 
-  // Direct Click on Canvas to toggle/pick bubble
+  // Direct Click on Canvas to toggle/pick bubble (accounts for object-contain letterboxing)
   const handleCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
     if (!currentResult || isCameraActive || !canvasRef.current) return;
     const canvas = canvasRef.current;
+    if (!canvas.width || !canvas.height) return;
     const rect = canvas.getBoundingClientRect();
-    const clickX = ((e.clientX - rect.left) * canvas.width) / rect.width;
-    const clickY = ((e.clientY - rect.top) * canvas.height) / rect.height;
+    if (!rect.width || !rect.height) return;
+
+    const canvasAspect = canvas.width / canvas.height;
+    const rectAspect = rect.width / rect.height;
+    let drawW = rect.width;
+    let drawH = rect.height;
+    let offsetX = 0;
+    let offsetY = 0;
+
+    if (rectAspect > canvasAspect) {
+      drawH = rect.height;
+      drawW = drawH * canvasAspect;
+      offsetX = (rect.width - drawW) / 2;
+    } else {
+      drawW = rect.width;
+      drawH = drawW / canvasAspect;
+      offsetY = (rect.height - drawH) / 2;
+    }
+
+    const relX = e.clientX - rect.left - offsetX;
+    const relY = e.clientY - rect.top - offsetY;
+    if (relX < 0 || relY < 0 || relX > drawW || relY > drawH) return;
+
+    const clickX = (relX * canvas.width) / drawW;
+    const clickY = (relY * canvas.height) / drawH;
     handleSheetPointClick(clickX, clickY);
   };
 
@@ -3944,47 +3984,216 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
 
         if (canCollapseSetup && isSetupCollapsed) {
           return (
-            <div className="shrink-0 bg-white rounded-xl sm:rounded-2xl shadow-sm border border-slate-200 px-3 py-2 sm:px-4 lg:py-1.5 lg:px-3 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0 flex-1">
-                <div className="w-8 h-8 lg:w-7 lg:h-7 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-700 flex items-center justify-center flex-shrink-0">
-                  <Calendar className="w-4 h-4 lg:w-3.5 lg:h-3.5 text-indigo-600" />
-                </div>
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5 flex-wrap text-xs sm:text-sm lg:text-xs font-extrabold text-slate-900">
-                    <span className="truncate max-w-[180px] sm:max-w-[260px]">{activeSession!.name}</span>
+            <div className="shrink-0 bg-white rounded-xl shadow-sm border border-slate-200 px-2.5 py-1.5 space-y-1.5">
+              <div className="flex flex-wrap lg:flex-nowrap items-center justify-between gap-1.5">
+                {/* Left: Compact Session + Class + Quick SBD/Sensitivity Toggles */}
+                <div className="flex items-center gap-1.5 min-w-0 flex-wrap lg:flex-nowrap">
+                  <div
+                    className="w-6 h-6 rounded-md bg-indigo-50 border border-indigo-200 text-indigo-700 flex items-center justify-center flex-shrink-0"
+                    title={`${activeSession!.name} • Mẫu: ${activeTemplate.name} • ${activeSession!.subject || 'Tin học'} (${activeSession!.semester || 'HK1'})`}
+                  >
+                    <Calendar className="w-3.5 h-3.5 text-indigo-600" />
+                  </div>
+                  <div
+                    className="flex items-center gap-1 min-w-0 text-xs font-extrabold text-slate-900"
+                    title={`${activeSession!.name} • Lớp ${trimmedActiveClass} • Mẫu: ${activeTemplate.name}`}
+                  >
+                    <span className="truncate max-w-[110px] xl:max-w-[190px]">{activeSession!.name}</span>
                     <span className="text-slate-300" aria-hidden="true">·</span>
-                    <span className="text-emerald-700">Lớp {trimmedActiveClass}</span>
+                    <span className="text-emerald-700 whitespace-nowrap">Lớp {trimmedActiveClass}</span>
                     {activeClassSavedCount > 0 && (
-                      <span className="text-xs font-bold text-slate-600 tabular-nums">({activeClassSavedCount} bài)</span>
+                      <span className="text-[11px] font-bold text-slate-500 tabular-nums whitespace-nowrap">
+                        ({activeClassSavedCount})
+                      </span>
                     )}
                   </div>
-                  <div className="text-[11px] sm:text-xs lg:text-[11px] text-slate-600 truncate">
-                    Mẫu: {activeTemplate.name} · {activeSession!.subject || 'Tin học'} ({activeSession!.semester || 'HK1'})
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setIsSetupCollapsed(false)}
+                    className="px-2 py-1 min-h-[28px] bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 font-bold rounded-lg text-[11px] transition inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                    title="Đổi đợt chấm hoặc chuyển lớp khác"
+                  >
+                    <span>Đổi đợt/lớp</span>
+                    <ChevronDown className="w-3 h-3" />
+                  </button>
+
+                  {!isCameraActive && (
+                    <>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={sbdRecognitionEnabled}
+                        onClick={toggleSbdRecognition}
+                        className={`inline-flex items-center gap-1.5 px-2 py-1 min-h-[28px] text-[11px] font-bold rounded-lg border transition whitespace-nowrap shrink-0 ${
+                          sbdRecognitionEnabled
+                            ? 'bg-indigo-50 text-indigo-800 border-indigo-300 hover:bg-indigo-100'
+                            : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                        }`}
+                        title={
+                          sbdRecognitionEnabled
+                            ? 'Đang BẬT nhận diện & cảnh báo Số báo danh. Bấm để tắt.'
+                            : 'Đang TẮT nhận diện Số báo danh. Bấm để bật.'
+                        }
+                      >
+                        <span>SBD:</span>
+                        <span
+                          className={`relative inline-flex h-3.5 w-6 items-center rounded-full transition-colors ${
+                            sbdRecognitionEnabled ? 'bg-indigo-600' : 'bg-slate-300'
+                          }`}
+                        >
+                          <span
+                            className={`inline-block h-2.5 w-2.5 transform rounded-full bg-white shadow transition-transform ${
+                              sbdRecognitionEnabled ? 'translate-x-3' : 'translate-x-0.5'
+                            }`}
+                          />
+                        </span>
+                        <span className={sbdRecognitionEnabled ? 'text-indigo-700' : 'text-slate-500'}>
+                          {sbdRecognitionEnabled ? 'BẬT' : 'TẮT'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setShowSensitivityPanel(prev => !prev)}
+                        className={`inline-flex items-center gap-1 px-2 py-1 min-h-[28px] text-[11px] font-semibold rounded-lg border transition whitespace-nowrap shrink-0 ${
+                          showSensitivityPanel
+                            ? 'bg-indigo-50 text-indigo-800 border-indigo-300'
+                            : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200'
+                        }`}
+                        title="Chỉnh nhanh độ nhạy bắt nét tô mờ / ánh sáng phòng"
+                      >
+                        <SlidersHorizontal className="w-3 h-3 text-indigo-600" />
+                        <span>Nhạy {localSensitivity.sensitivity}%</span>
+                        <ChevronDown
+                          className={`w-3 h-3 transition-transform ${showSensitivityPanel ? 'rotate-180' : ''}`}
+                        />
+                      </button>
+                    </>
+                  )}
+                </div>
+
+                {/* Right: Compact Action Buttons on the Same Single Row */}
+                <div className="flex items-center gap-1.5 flex-wrap lg:flex-nowrap shrink-0">
+                  {!isCameraActive ? (
+                    (currentResult || batchQueue.length > 0 || sessionReviewItems.length > 0) && (
+                      <>
+                        <button
+                          onClick={startCamera}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 min-h-[28px] bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold rounded-lg shadow-xs transition whitespace-nowrap"
+                          title="Soi camera trực tiếp"
+                        >
+                          <Camera className="w-3.5 h-3.5" />
+                          <span>Soi Camera</span>
+                        </button>
+                        <button
+                          onClick={() => triggerProtectedFilePicker(cameraNativeInputRef)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 min-h-[28px] bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold rounded-lg shadow-xs transition whitespace-nowrap"
+                          title="Chụp ảnh bằng camera thiết bị"
+                        >
+                          <Camera className="w-3.5 h-3.5" />
+                          <span>Chụp Ảnh</span>
+                        </button>
+                        <button
+                          onClick={() => triggerProtectedFilePicker(fileInputRef)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 min-h-[28px] bg-white hover:bg-indigo-50 text-indigo-800 border border-indigo-300 text-[11px] font-bold rounded-lg transition whitespace-nowrap"
+                          title="Tải ảnh hoặc file PDF từ máy"
+                        >
+                          <Upload className="w-3.5 h-3.5 text-indigo-600" />
+                          <span>Tải Ảnh</span>
+                        </button>
+                        <button
+                          onClick={() => void triggerProtectedDrivePicker(false)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 min-h-[28px] bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-300 text-[11px] font-bold rounded-lg transition whitespace-nowrap"
+                          title="Mở file PDF hoặc ảnh từ Google Drive"
+                        >
+                          <Cloud className="w-3.5 h-3.5 text-blue-600" />
+                          <span>Mở Drive</span>
+                        </button>
+                      </>
+                    )
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={sbdRecognitionEnabled}
+                        onClick={toggleSbdRecognition}
+                        className={`inline-flex items-center gap-1 px-2 py-1 min-h-[28px] text-[11px] font-bold rounded-lg border transition whitespace-nowrap ${
+                          sbdRecognitionEnabled
+                            ? 'bg-indigo-50 text-indigo-800 border-indigo-300'
+                            : 'bg-slate-100 text-slate-700 border-slate-300'
+                        }`}
+                      >
+                        <span>SBD: {sbdRecognitionEnabled ? 'BẬT' : 'TẮT'}</span>
+                      </button>
+                      <button
+                        onClick={() => setAutoCaptureEnabled(prev => !prev)}
+                        className={`inline-flex items-center gap-1 px-2 py-1 min-h-[28px] text-[11px] font-bold rounded-lg border transition whitespace-nowrap ${
+                          autoCaptureEnabled
+                            ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                            : 'bg-slate-100 text-slate-700 border-slate-300'
+                        }`}
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        <span>{autoCaptureEnabled ? 'Tự động: BẬT' : 'Tự động: TẮT'}</span>
+                      </button>
+                      {liveGradedCount > 0 && (
+                        <span className="px-2 py-1 bg-indigo-100 text-indigo-900 text-[11px] font-bold rounded-lg border border-indigo-200 tabular-nums whitespace-nowrap">
+                          Đã lưu: {liveGradedCount}
+                        </span>
+                      )}
+                    </>
+                  )}
+
+                  {(activeClassSavedCount > 0 || currentResult || batchQueue.length > 0 || sessionReviewItems.length > 0) && (
+                    <button
+                      type="button"
+                      onClick={() => void handleFinishCurrentClass()}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 min-h-[28px] bg-teal-600 hover:bg-teal-700 text-white font-bold rounded-lg text-[11px] shadow-xs transition whitespace-nowrap"
+                      title={`Kết thúc lượt chấm Lớp ${trimmedActiveClass}`}
+                    >
+                      <CheckCircle className="w-3.5 h-3.5" />
+                      <span>Kết thúc chấm</span>
+                    </button>
+                  )}
                 </div>
               </div>
 
-              <div className="flex items-center gap-1.5 flex-wrap shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setIsSetupCollapsed(false)}
-                  className="px-3 py-1.5 min-h-[36px] lg:min-h-[32px] lg:py-1 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 font-bold rounded-xl text-xs transition inline-flex items-center gap-1 whitespace-nowrap"
-                >
-                  <span>Đổi đợt / lớp</span>
-                  <ChevronDown className="w-3.5 h-3.5" />
-                </button>
-                {(activeClassSavedCount > 0 || currentResult || batchQueue.length > 0 || sessionReviewItems.length > 0) && (
-                  <button
-                    type="button"
-                    onClick={() => void handleFinishCurrentClass()}
-                    className="px-3 py-1.5 min-h-[36px] lg:min-h-[32px] lg:py-1 bg-teal-600 hover:bg-teal-700 text-white font-bold rounded-xl text-xs shadow-sm transition inline-flex items-center gap-1.5 whitespace-nowrap"
-                    title={`Kết thúc lượt chấm Lớp ${trimmedActiveClass}`}
-                  >
-                    <CheckCircle className="w-3.5 h-3.5" />
-                    <span>Kết thúc chấm</span>
-                  </button>
-                )}
-              </div>
+              {/* Collapsible Quick OMR Sensitivity Presets inside merged bar */}
+              {showSensitivityPanel && !isCameraActive && (
+                <div className="pt-1.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="text-[11px] font-semibold text-slate-600">
+                    Chọn nhanh độ nhạy nhận diện dấu tô:
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {[
+                      { key: 'balanced' as const, label: 'Cân bằng (50%)' },
+                      { key: 'faint_pencil' as const, label: 'Bút chì mờ (75%)' },
+                      { key: 'high_contrast' as const, label: 'Chống lem (25%)' },
+                      { key: 'low_light' as const, label: 'Thiếu sáng (85%)' }
+                    ].map(preset => {
+                      const isSelected = localSensitivity.presetName === preset.key;
+                      return (
+                        <button
+                          key={preset.key}
+                          type="button"
+                          onClick={() => {
+                            applyQuickSensitivityPreset(preset.key);
+                            setShowSensitivityPanel(false);
+                          }}
+                          className={`px-2.5 py-1 rounded-lg font-bold border text-[11px] transition whitespace-nowrap ${
+                            isSelected
+                              ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                              : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200'
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
           );
         }
@@ -4635,7 +4844,15 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
         </div>
       ) : (
         <>
-      {/* 2. STEP 3 ACTION TOOLBAR: CAMERA, FILE UPLOAD & QUICK SENSITIVITY */}
+      {/* 2. STEP 3 ACTION TOOLBAR (shown only when Setup Bar is expanded; otherwise merged into the single top row) */}
+      {!(
+        activeSession &&
+        isCurrentTemplateConfigured &&
+        Boolean(classNameInput.trim()) &&
+        !isEditingSessionMeta &&
+        !isAddingClass &&
+        isSetupCollapsed
+      ) && (
       <div className="shrink-0 bg-white rounded-xl sm:rounded-2xl shadow-sm border border-slate-200 p-2 sm:p-2.5 lg:py-1.5 lg:px-3 space-y-2 lg:space-y-1.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 flex-wrap">
@@ -4864,6 +5081,7 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
           </div>
         )}
       </div>
+      )}
 
       {/* Active Retake Target Banner */}
       {activeRetakeTarget && (
@@ -4970,8 +5188,8 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
         </div>
       )}
 
-      {/* Live & Active-Class Session Review Bar (visible when camera stopped so teacher can inspect/regrade ALL graded papers in current class) */}
-      {!isCameraActive && batchQueue.length === 0 && sessionReviewItems.length > 0 && (
+      {/* Live & Active-Class Session Review Bar (only outside 2-col view; when in 2-col view it lives in the Left card header popover) */}
+      {!isCameraActive && !currentResult && batchQueue.length === 0 && sessionReviewItems.length > 0 && (
         <div className="shrink-0 p-2 lg:py-1.5 lg:px-3 bg-emerald-50/80 border border-emerald-200 rounded-xl space-y-1.5 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 min-w-0">
@@ -4980,9 +5198,6 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
                 {isVi
                   ? `Phúc khảo phiên chấm Lớp ${classNameInput.trim() || ''} (${sessionReviewItems.length} bài)`
                   : `Session Review (${sessionReviewItems.length} graded)`}
-              </span>
-              <span className="text-[11px] text-emerald-700 hidden sm:inline">
-                • Bấm vào từng bài để xem/sửa hoặc bấm biểu tượng máy ảnh để chụp chấm lại
               </span>
             </div>
             <div className="flex items-center gap-1.5 flex-wrap">
@@ -5027,47 +5242,15 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
                     onClick={() => void loadSessionReviewItem(idx)}
                     className="px-2.5 py-1.5 text-left flex items-center gap-1.5"
                   >
-                    <span
-                      className={`text-[10px] font-black px-1.5 py-0.5 rounded ${
-                        isSelected
-                          ? 'bg-black/20 text-white'
-                          : isItemError
-                            ? 'bg-rose-200 text-rose-900'
-                            : 'bg-slate-100 text-slate-600'
-                      }`}
-                    >
+                    <span className="text-[10px] font-black px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
                       #{idx + 1}
                     </span>
                     <span className="font-bold text-[11px] max-w-[120px] truncate">
                       {item.studentId ? `SBD ${item.studentId}` : item.studentName}
                     </span>
-                    <span
-                      className={`text-[10px] font-bold px-1.5 py-0.5 rounded tabular-nums ${
-                        isItemError
-                          ? isSelected
-                            ? 'bg-rose-900/40 text-white'
-                            : 'bg-rose-600 text-white'
-                          : isSelected
-                            ? 'bg-emerald-400/25 text-emerald-100'
-                            : 'bg-emerald-100 text-emerald-800'
-                      }`}
-                    >
+                    <span className="text-[10px] font-bold px-1.5 py-0.5 rounded tabular-nums bg-emerald-100 text-emerald-800">
                       {isItemError ? 'LỖI' : `${item.totalScore.toFixed(2)}đ`}
                     </span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleStartLocalRetake(item.record, false)}
-                    title={`Chọn chụp/chấm lại bài #${idx + 1} (${item.studentName})`}
-                    className={`pr-2 pl-1 py-1.5 border-l transition ${
-                      isSelected
-                        ? 'border-white/25 text-white hover:text-amber-200'
-                        : isItemError
-                          ? 'border-rose-300 text-rose-700 hover:text-rose-900'
-                          : 'border-slate-200 text-slate-500 hover:text-indigo-700'
-                    }`}
-                  >
-                    <Camera className="w-3.5 h-3.5" />
                   </button>
                 </div>
               );
@@ -5076,8 +5259,8 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
         </div>
       )}
 
-      {/* Batch Queue Progress Bar */}
-      {batchQueue.length > 0 && (() => {
+      {/* Batch Queue Progress Bar (only outside 2-col view; when grading/scanning it lives cleanly inside Left card header) */}
+      {!currentResult && !isCameraActive && batchQueue.length > 0 && (() => {
         const uniqueFileCount = new Set(batchQueue.map(b => b.sourceFileName || b.name)).size;
         return (
           <div className="shrink-0 p-2 lg:py-1.5 lg:px-3 bg-indigo-50 border border-indigo-200 rounded-xl space-y-1 text-xs">
@@ -5094,7 +5277,6 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
                   onClick={() => triggerProtectedFilePicker(appendFileInputRef)}
                   disabled={isBatchRunning || isProcessing}
                   className="px-2.5 py-1 bg-white hover:bg-indigo-100 text-indigo-700 font-bold border border-indigo-200 rounded-lg text-xs transition flex items-center gap-1 disabled:opacity-50"
-                  title="Thêm file PDF hoặc ảnh từ máy vào hàng đợi hiện tại"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>Thêm từ máy</span>
@@ -5103,7 +5285,6 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
                   onClick={() => void triggerProtectedDrivePicker(true)}
                   disabled={isBatchRunning || isProcessing}
                   className="px-2.5 py-1 bg-blue-50 hover:bg-blue-100 text-blue-700 font-bold border border-blue-200 rounded-lg text-xs transition flex items-center gap-1 disabled:opacity-50"
-                  title="Thêm file PDF hoặc ảnh từ Google Drive vào hàng đợi hiện tại"
                 >
                   <Cloud className="w-3.5 h-3.5" />
                   <span>Thêm từ Drive</span>
@@ -5141,7 +5322,7 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
               </div>
             </div>
             {batchSummary && (
-              <div className="px-2.5 py-1.5 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-lg font-semibold flex items-center gap-1.5">
+              <div className="px-2.5 py-1 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-lg font-semibold flex items-center gap-1.5">
                 <CheckCircle className="w-4 h-4 text-emerald-600 flex-shrink-0" />
                 <span>{batchSummary}</span>
               </div>
@@ -5158,17 +5339,18 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
         </div>
       )}
 
-      {/* MAIN VIEWPORT: LEFT CANVAS PROOF & RIGHT SCORECARD */}
+      {/* MAIN VIEWPORT: 60% LEFT CANVAS PROOF & 40% RIGHT SCORECARD */}
       {(currentResult || isCameraActive) ? (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 sm:gap-4 lg:gap-3 lg:flex-1 lg:min-h-0">
-          {/* LEFT: CANONICAL DISPLAY CANVAS (1000x500 standard) */}
-          <div className="lg:col-span-7 bg-white rounded-xl sm:rounded-2xl shadow-sm border border-slate-200 p-2.5 sm:p-3.5 lg:p-2.5 flex flex-col space-y-2 lg:space-y-1.5 lg:min-h-0 lg:h-full">
-          <div className="shrink-0 flex items-center justify-between gap-2 flex-wrap">
-            <div className="flex items-center gap-2 flex-wrap">
-              <h3 className="text-xs sm:text-sm font-bold text-slate-800">
+        <div className="grid grid-cols-1 lg:grid-cols-[60fr_40fr] gap-2.5 lg:flex-1 lg:min-h-0">
+          {/* LEFT: CANONICAL DISPLAY CANVAS (60% width, full remaining height) */}
+          <div className="bg-white rounded-xl sm:rounded-2xl shadow-sm border border-slate-200 p-2 sm:p-2.5 flex flex-col gap-1.5 lg:min-h-0 lg:h-full">
+          {/* Compact Left Header: Title + Score + Embedded Queue / Review Popover + Flip/Rotate */}
+          <div className="shrink-0 flex items-center justify-between gap-1.5 flex-wrap">
+            <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+              <h3 className="text-xs sm:text-sm font-bold text-slate-800 whitespace-nowrap">
                 {isCameraActive ? 'Khung Soi Camera' : (currentResult ? 'Ảnh Bài Thi' : 'Khung Quét Bài Thi')}
               </h3>
-              <span className={`text-[10px] sm:text-xs px-2 py-0.5 rounded-full font-bold inline-flex items-center gap-1 ${
+              <span className={`text-[10px] sm:text-xs px-2 py-0.5 rounded-full font-bold inline-flex items-center gap-1 whitespace-nowrap ${
                 isCameraActive
                   ? cameraScanPhase === 'paused_result'
                     ? currentResult?.examCodeStatus && currentResult.examCodeStatus !== 'valid'
@@ -5187,10 +5369,151 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
                       : `${currentResult.totalScore.toFixed(2)}đ`
                     : 'Sẵn sàng'}
               </span>
+
+              {/* Embedded Batch Queue Compact Badge & Controls (saves a whole horizontal bar!) */}
+              {batchQueue.length > 0 && (
+                <div className="flex items-center gap-1 flex-wrap bg-indigo-50 border border-indigo-200 rounded-lg px-1.5 py-0.5">
+                  <span
+                    className="text-[11px] font-bold text-indigo-900 inline-flex items-center gap-1 tabular-nums"
+                    title={batchQueue[batchIdx]?.name}
+                  >
+                    <Package className="w-3 h-3 text-indigo-600" />
+                    <span>Hàng đợi: {batchIdx + 1}/{batchQueue.length}</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => triggerProtectedFilePicker(appendFileInputRef)}
+                    disabled={isBatchRunning || isProcessing}
+                    className="px-1.5 py-0.5 bg-white hover:bg-indigo-100 text-indigo-700 font-bold border border-indigo-200 rounded text-[10px] transition disabled:opacity-50"
+                    title="Thêm ảnh hoặc PDF từ máy vào hàng đợi"
+                  >
+                    + Máy
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void triggerProtectedDrivePicker(true)}
+                    disabled={isBatchRunning || isProcessing}
+                    className="px-1.5 py-0.5 bg-blue-50 hover:bg-blue-100 text-blue-700 font-bold border border-blue-200 rounded text-[10px] transition disabled:opacity-50"
+                    title="Thêm ảnh hoặc PDF từ Google Drive vào hàng đợi"
+                  >
+                    + Drive
+                  </button>
+                  {!isBatchRunning ? (
+                    <button
+                      type="button"
+                      onClick={handleBatchGradeAll}
+                      disabled={isProcessing}
+                      className="px-2 py-0.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded text-[10px] transition disabled:opacity-50 whitespace-nowrap"
+                    >
+                      Chấm tất cả ({batchQueue.length})
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        batchCancelRef.current = true;
+                      }}
+                      className="px-2 py-0.5 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded text-[10px] transition whitespace-nowrap"
+                    >
+                      Dừng ({batchIdx + 1}/{batchQueue.length})
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isBatchRunning) return;
+                      setBatchQueue([]);
+                      setBatchIdx(0);
+                      setBatchSummary(null);
+                    }}
+                    disabled={isBatchRunning}
+                    className="px-1.5 py-0.5 bg-white hover:bg-rose-50 text-rose-600 border border-slate-200 rounded text-[10px] font-bold disabled:opacity-50"
+                    title="Xóa hàng đợi hiện tại"
+                  >
+                    Xóa
+                  </button>
+                </div>
+              )}
+
+              {/* Embedded Session Review Quick-Jump Popover (when reviewing saved sheets without batch queue) */}
+              {!isCameraActive && batchQueue.length === 0 && sessionReviewItems.length > 0 && (
+                <div className="relative" ref={sessionReviewPopoverRef}>
+                  <button
+                    type="button"
+                    onClick={() => setShowSessionReviewPopover(prev => !prev)}
+                    className="px-2 py-0.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 transition whitespace-nowrap"
+                    title="Mở nhanh danh sách các bài đã chấm trong lớp này"
+                  >
+                    <span>Danh sách ({sessionReviewItems.length})</span>
+                    <ChevronDown className={`w-3 h-3 transition-transform ${showSessionReviewPopover ? 'rotate-180' : ''}`} />
+                  </button>
+
+                  {showSessionReviewPopover && (
+                    <div className="absolute left-0 mt-1.5 w-72 max-h-64 overflow-y-auto bg-white border border-slate-200 rounded-xl shadow-xl p-1.5 z-40 space-y-1 text-xs">
+                      <div className="px-2 py-1 text-[11px] font-extrabold text-slate-600 border-b border-slate-100 flex items-center justify-between">
+                        <span>Phúc khảo Lớp {classNameInput.trim() || ''}</span>
+                        <span>{sessionReviewItems.length} bài</span>
+                      </div>
+                      {sessionReviewItems.map((item, idx) => {
+                        const isSelected = idx === activeReviewIdx && activeSavedRecordId === item.recordId;
+                        const isItemError = item.record?.gradingStatus === 'error';
+                        return (
+                          <div
+                            key={item.recordId}
+                            className={`flex items-center justify-between gap-1 rounded-lg border px-2 py-1 ${
+                              isItemError
+                                ? isSelected
+                                  ? 'bg-rose-600 text-white border-rose-700'
+                                  : 'bg-rose-50 text-rose-900 border-rose-200'
+                                : isSelected
+                                  ? 'bg-indigo-600 text-white border-indigo-700'
+                                  : 'bg-slate-50 hover:bg-indigo-50 text-slate-800 border-slate-200'
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowSessionReviewPopover(false);
+                                void loadSessionReviewItem(idx);
+                              }}
+                              className="flex-1 min-w-0 text-left flex items-center gap-1.5"
+                            >
+                              <span className="text-[10px] font-black opacity-80">#{idx + 1}</span>
+                              <span className="font-bold text-[11px] truncate">
+                                {item.studentId ? `SBD ${item.studentId}` : item.studentName}
+                              </span>
+                            </button>
+                            <span className="text-[10px] font-bold tabular-nums shrink-0">
+                              {isItemError ? 'LỖI' : `${item.totalScore.toFixed(2)}đ`}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowSessionReviewPopover(false);
+                                handleStartLocalRetake(item.record, false);
+                              }}
+                              title="Chụp chấm lại bài này"
+                              className="p-1 hover:opacity-80 shrink-0"
+                            >
+                              <Camera className="w-3 h-3" />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {batchSummary && batchQueue.length > 0 && (
+                <span className="text-[10px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md truncate max-w-[200px]" title={batchSummary}>
+                  ✓ {batchSummary}
+                </span>
+              )}
             </div>
 
             {!isCameraActive && currentResult && (
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1.5 shrink-0">
                 <button
                   onClick={() => {
                     if (currentResult.warpedCanvas) {
@@ -5213,9 +5536,9 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
                     }
                   }}
                   title="Lật ảnh"
-                  className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap"
+                  className="px-2 py-0.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap"
                 >
-                  <FlipHorizontal className="w-3.5 h-3.5" />
+                  <FlipHorizontal className="w-3 h-3" />
                   <span>Lật</span>
                 </button>
                 <button
@@ -5240,28 +5563,28 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
                     }
                   }}
                   title="Xoay ngược ảnh 180° và chấm lại"
-                  className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 text-xs font-semibold whitespace-nowrap inline-flex items-center gap-1"
+                  className="px-2 py-0.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 text-[11px] font-semibold whitespace-nowrap inline-flex items-center gap-1"
                 >
-                  <RotateCw className="w-3.5 h-3.5" />
+                  <RotateCw className="w-3 h-3" />
                   <span>Xoay 180°</span>
                 </button>
               </div>
             )}
           </div>
 
-          {/* Viewfinder: Live Video with pixel-aligned overlay OR Paused Graded Result inside Viewfinder */}
+          {/* Viewfinder: Full-height scaled Exam Sheet Canvas (clean light frame) or Live Camera */}
           <div
             style={
               isCameraActive && cameraScanPhase !== 'paused_result'
                 ? { aspectRatio: `${videoAspectRatio}`, maxHeight: '65vh' }
                 : undefined
             }
-            className={`relative bg-slate-950 rounded-xl sm:rounded-2xl overflow-hidden border border-slate-700 flex items-center justify-center w-full mx-auto ${
+            className={`relative rounded-xl overflow-hidden border flex items-center justify-center w-full mx-auto ${
               isCameraActive
                 ? cameraScanPhase === 'paused_result'
-                  ? 'min-h-[240px] lg:flex-1 lg:min-h-0 lg:overflow-y-auto'
-                  : 'min-h-[240px] sm:min-h-[280px] lg:flex-1 lg:min-h-0'
-                : 'min-h-[220px] aspect-[4/3] sm:aspect-[16/9] lg:aspect-auto lg:flex-1 lg:min-h-0'
+                  ? 'bg-slate-950 border-slate-700 min-h-[240px] lg:flex-1 lg:min-h-0 lg:overflow-y-auto'
+                  : 'bg-slate-950 border-slate-700 min-h-[240px] sm:min-h-[280px] lg:flex-1 lg:min-h-0'
+                : 'bg-slate-100 border-slate-200 min-h-[240px] aspect-[4/3] sm:aspect-[16/9] lg:aspect-auto lg:flex-1 lg:min-h-0'
             }`}
           >
             {isCameraActive ? (
@@ -5409,7 +5732,7 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
               <canvas
                 ref={canvasRef}
                 onClick={handleCanvasClick}
-                className="max-w-full max-h-full w-auto h-auto object-contain cursor-crosshair"
+                className="w-full h-full object-contain cursor-crosshair block"
               />
             ) : (
               <div className="p-6 text-center space-y-3">
@@ -5557,225 +5880,236 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
             </div>
           )}
 
-          {/* Sub-image Control Bar (Student name, SBD & class - accessible even while camera stays active) */}
+          {/* Ultra-Compact 2-Row Sub-image Controls (Navigation + Metadata Row 1, Save Actions + Color Legend Row 2) */}
           {currentResult && (
-            <div className="shrink-0 bg-indigo-50/80 border border-indigo-200 rounded-xl p-2 sm:p-2.5 lg:p-2 space-y-1.5 lg:space-y-1">
-              {!isCameraActive && (() => {
-                const isBatchMode = batchQueue.length > 0;
-                const isSessionReviewMode = !isBatchMode && sessionReviewItems.length > 0;
-                const navCount = isBatchMode
-                  ? batchQueue.length
-                  : isSessionReviewMode
-                    ? sessionReviewItems.length
-                    : 0;
-                const navIdx = isBatchMode
-                  ? batchIdx
-                  : isSessionReviewMode
-                    ? activeReviewIdx
-                    : 0;
-                const canGoPrev = navCount > 0 && navIdx > 0;
-                const canGoNext = navCount > 0 && navIdx < navCount - 1;
-                return (
-                  <div className="flex items-center justify-between gap-2">
-                    <button
-                      onClick={() => {
-                        if (isBatchMode) loadBatchItem(batchIdx - 1);
-                        else if (isSessionReviewMode) void loadSessionReviewItem(activeReviewIdx - 1);
-                      }}
-                      disabled={!canGoPrev}
-                      className="px-2.5 py-1 bg-white hover:bg-slate-100 disabled:opacity-40 text-slate-800 font-bold rounded-lg border border-slate-300 shadow-sm flex items-center gap-1 text-xs"
-                    >
-                      <ChevronLeft className="w-3.5 h-3.5" />
-                      <span>Trước</span>
-                    </button>
-
-                    <div className="text-center px-2 py-0.5 bg-white rounded-lg border border-indigo-100 flex-1 max-w-[200px]">
-                      <span className="text-xs font-bold text-indigo-900 truncate block tabular-nums">
-                        {navCount > 0
-                          ? `${navIdx + 1}/${navCount} bài${isSessionReviewMode ? ' (Phúc khảo)' : ''}`
-                          : 'Bài hiện tại'}
-                      </span>
-                    </div>
-
-                    <button
-                      onClick={() => {
-                        if (isBatchMode) loadBatchItem(batchIdx + 1);
-                        else if (isSessionReviewMode) void loadSessionReviewItem(activeReviewIdx + 1);
-                      }}
-                      disabled={!canGoNext}
-                      className="px-2.5 py-1 bg-white hover:bg-slate-100 disabled:opacity-40 text-slate-800 font-bold rounded-lg border border-slate-300 shadow-sm flex items-center gap-1 text-xs"
-                    >
-                      <span>Tiếp</span>
-                      <ChevronRight className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                );
-              })()}
-
-              {/* Student Name, SBD & Class Input Form */}
-              <div className="grid grid-cols-12 gap-2 pt-1 border-t border-indigo-100">
-                <div className="col-span-12 sm:col-span-5">
-                  <label className="text-[11px] font-bold text-indigo-950 block mb-0.5">
-                    Họ và tên:
-                  </label>
-                  <input
-                    type="text"
-                    value={studentNameInput}
-                    onChange={e => {
-                      const val = e.target.value;
-                      setStudentNameInput(val);
-                      if (currentResult) {
-                        persistEditedRecord(currentResult, { studentName: val });
-                      }
-                    }}
-                    placeholder="Nhập tên học sinh..."
-                    className="w-full min-h-[36px] bg-white border border-indigo-300 text-slate-800 text-xs font-bold px-2.5 py-1 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 shadow-sm"
-                  />
-                </div>
-                <div className="col-span-6 sm:col-span-4">
-                  <label className="text-[11px] font-bold text-indigo-950 block mb-0.5 flex items-center justify-between gap-1">
-                    <span>Số báo danh (SBD):</span>
-                    {!sbdRecognitionEnabled ? (
-                      <span className="text-[10px] text-slate-600 font-semibold">Đang tắt</span>
-                    ) : hasSbdValidationError(currentResult?.sbdStatus) ? (
-                      <span className="text-[10px] text-amber-800 font-extrabold">⚠️ Thiếu/Lỗi</span>
-                    ) : currentResult?.studentId ? (
-                      <span className="text-[10px] text-emerald-700 font-bold">✓ Đã nhận</span>
-                    ) : null}
-                  </label>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    maxLength={activeTemplate?.learnedConfig?.sbdCols?.length || 6}
-                    value={studentIdInput.replace(/\?/g, '')}
-                    onChange={e => handleUpdateStudentIdForResult(e.target.value, false)}
-                    placeholder={sbdRecognitionEnabled ? 'Ví dụ: 090123' : 'Tùy chọn'}
-                    className={`w-full min-h-[36px] bg-white text-slate-800 text-xs font-bold px-2.5 py-1 rounded-lg font-mono text-center focus:outline-none focus:ring-2 shadow-sm ${
-                      hasSbdValidationError(currentResult?.sbdStatus)
-                        ? 'border-2 border-amber-400 focus:ring-amber-500'
-                        : 'border border-indigo-300 focus:ring-indigo-500'
-                    }`}
-                  />
-                </div>
-                <div className="col-span-6 sm:col-span-3">
-                  <label className="text-[11px] font-bold text-indigo-950 block mb-0.5">
-                    Lớp:
-                  </label>
-                  <select
-                    value={classNameInput}
-                    onChange={e => {
-                      const val = e.target.value;
-                      updateClassNameInput(val);
-                      if (activeSession) {
-                        onClassScopeChange?.(activeSession.id, val);
-                      }
-                      if (currentResult) {
-                        persistEditedRecord(currentResult, { className: val });
-                      }
-                    }}
-                    className="w-full min-h-[36px] bg-white border border-indigo-300 text-slate-800 text-xs font-bold px-2 py-1 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 shadow-sm"
-                  >
-                    <option value="">-- Chọn lớp --</option>
-                    {mergeClassLists(sessionClasses, classNameInput).map(cls => (
-                      <option key={cls} value={cls}>
-                        {cls}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              {/* Action Buttons */}
-              <div className="pt-0.5 flex flex-wrap gap-1.5 sm:gap-2">
-                <button
-                  onClick={() => void handleSaveCurrent()}
-                  className="flex-1 min-h-[40px] lg:min-h-[36px] py-1.5 px-3 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl shadow-sm transition flex items-center justify-center gap-1.5 text-xs whitespace-nowrap"
-                >
-                  <Save className="w-3.5 h-3.5" />
-                  <span>{activeSavedRecordId ? 'Cập Nhật Sổ Điểm' : 'Lưu Sổ Điểm'}</span>
-                </button>
-
+            <div className="shrink-0 bg-indigo-50/75 border border-indigo-200 rounded-xl px-2 py-1.5 space-y-1.5">
+              {/* Row 1: [< Trước] 1/32 [Tiếp >] + Họ tên + SBD + Lớp on 1 single line */}
+              <div className="flex flex-col lg:flex-row lg:items-center gap-1.5">
                 {!isCameraActive && (() => {
                   const isBatchMode = batchQueue.length > 0;
-                  const totalItems = isBatchMode ? batchQueue.length : sessionReviewItems.length;
-                  const curPos = isBatchMode ? batchIdx : activeReviewIdx;
-                  const isAtEnd = totalItems <= 1 || curPos >= totalItems - 1;
+                  const isSessionReviewMode = !isBatchMode && sessionReviewItems.length > 0;
+                  const navCount = isBatchMode
+                    ? batchQueue.length
+                    : isSessionReviewMode
+                      ? sessionReviewItems.length
+                      : 0;
+                  const navIdx = isBatchMode
+                    ? batchIdx
+                    : isSessionReviewMode
+                      ? activeReviewIdx
+                      : 0;
+                  const canGoPrev = navCount > 0 && navIdx > 0;
+                  const canGoNext = navCount > 0 && navIdx < navCount - 1;
                   return (
-                    <button
-                      onClick={handleSaveAndNext}
-                      className={`flex-1 min-h-[40px] lg:min-h-[36px] py-1.5 px-3 text-white font-bold rounded-xl shadow-sm transition flex items-center justify-center gap-1.5 text-xs whitespace-nowrap ${
-                        isAtEnd
-                          ? 'bg-teal-600 hover:bg-teal-700'
-                          : 'bg-emerald-600 hover:bg-emerald-700'
-                      }`}
-                    >
-                      <span>
-                        {isAtEnd
-                          ? activeSavedRecordId
-                            ? 'Đã ở bài cuối (Cập nhật)'
-                            : 'Lưu (Bài cuối)'
-                          : 'Lưu & Tiếp ➔'}
-                      </span>
-                    </button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (isBatchMode) loadBatchItem(batchIdx - 1);
+                          else if (isSessionReviewMode) void loadSessionReviewItem(activeReviewIdx - 1);
+                        }}
+                        disabled={!canGoPrev}
+                        className="px-2 h-[32px] bg-white hover:bg-slate-100 disabled:opacity-40 text-slate-800 font-bold rounded-lg border border-slate-300 shadow-2xs flex items-center gap-0.5 text-[11px] whitespace-nowrap"
+                      >
+                        <ChevronLeft className="w-3.5 h-3.5" />
+                        <span>Trước</span>
+                      </button>
+
+                      <div className="text-center px-2 h-[32px] bg-white rounded-lg border border-indigo-200 flex items-center justify-center min-w-[74px]">
+                        <span className="text-[11px] font-extrabold text-indigo-900 tabular-nums whitespace-nowrap">
+                          {navCount > 0 ? `${navIdx + 1}/${navCount} bài` : 'Bài hiện tại'}
+                        </span>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (isBatchMode) loadBatchItem(batchIdx + 1);
+                          else if (isSessionReviewMode) void loadSessionReviewItem(activeReviewIdx + 1);
+                        }}
+                        disabled={!canGoNext}
+                        className="px-2 h-[32px] bg-white hover:bg-slate-100 disabled:opacity-40 text-slate-800 font-bold rounded-lg border border-slate-300 shadow-2xs flex items-center gap-0.5 text-[11px] whitespace-nowrap"
+                      >
+                        <span>Tiếp</span>
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   );
                 })()}
 
-                <button
-                  onClick={() => {
-                    const finalRec: GradedRecord = {
-                      id: activeSavedRecordId || 'PREVIEW_' + Date.now(),
-                      timestamp: activeSavedTimestampRef.current || new Date().toLocaleString('vi-VN'),
-                      sessionId: activeSession?.id || '',
-                      sessionName: activeSession?.name || '',
-                      studentName: studentNameInput || currentResult.studentName,
-                      studentId: studentIdInput.trim() || currentResult.studentId || '',
-                      className: classNameInput || 'Chưa rõ lớp',
-                      examCode: currentResult.examCode,
-                      scoreP1: currentResult.scoreP1,
-                      scoreP2: currentResult.scoreP2,
-                      scoreP3: currentResult.scoreP3,
-                      scoreP4: currentResult.scoreP4,
-                      totalScore: currentResult.totalScore,
-                      annotatedImgData: currentResult.annotatedDataUrl,
-                      breakdownP1: currentResult.p1Results,
-                      breakdownP2: currentResult.p2Results,
-                      breakdownP3: currentResult.p3Results,
-                      breakdownP4: currentResult.p4Results
-                    };
-                    onViewScorecard(finalRec);
-                  }}
-                  className="min-h-[40px] lg:min-h-[36px] px-3 py-1.5 bg-white hover:bg-blue-50 text-blue-800 border border-blue-300 font-bold rounded-xl shadow-2xs text-xs flex items-center gap-1.5 transition whitespace-nowrap"
-                  title="Xem phiếu điểm"
-                >
-                  <Eye className="w-3.5 h-3.5 text-blue-600" />
-                  <span>Phiếu điểm</span>
-                </button>
+                <div className="flex-1 min-w-0 grid grid-cols-12 lg:flex lg:items-center gap-1.5">
+                  <div className="col-span-12 sm:col-span-5 lg:flex-1 lg:min-w-[140px] flex items-center gap-1 bg-white border border-indigo-300 rounded-lg px-2 h-[32px] focus-within:ring-2 focus-within:ring-indigo-500">
+                    <span className="text-[10px] font-bold text-indigo-900 shrink-0">Tên:</span>
+                    <input
+                      type="text"
+                      value={studentNameInput}
+                      onChange={e => {
+                        const val = e.target.value;
+                        setStudentNameInput(val);
+                        if (currentResult) {
+                          persistEditedRecord(currentResult, { studentName: val });
+                        }
+                      }}
+                      placeholder="Nhập họ và tên..."
+                      title="Họ và tên học sinh"
+                      className="w-full min-w-0 bg-transparent text-slate-800 text-xs font-bold focus:outline-none"
+                    />
+                  </div>
+
+                  <div
+                    className={`col-span-6 sm:col-span-4 lg:w-[122px] shrink-0 flex items-center gap-1 bg-white rounded-lg px-2 h-[32px] focus-within:ring-2 ${
+                      hasSbdValidationError(currentResult?.sbdStatus)
+                        ? 'border-2 border-amber-400 focus-within:ring-amber-500'
+                        : 'border border-indigo-300 focus-within:ring-indigo-500'
+                    }`}
+                    title={
+                      !sbdRecognitionEnabled
+                        ? 'Số báo danh (SBD đang tắt)'
+                        : hasSbdValidationError(currentResult?.sbdStatus)
+                          ? 'Thiếu/Lỗi Số báo danh (SBD)'
+                          : 'Số báo danh (SBD)'
+                    }
+                  >
+                    <span className="text-[10px] font-bold text-indigo-900 shrink-0">SBD:</span>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={activeTemplate?.learnedConfig?.sbdCols?.length || 6}
+                      value={studentIdInput.replace(/\?/g, '')}
+                      onChange={e => handleUpdateStudentIdForResult(e.target.value, false)}
+                      placeholder={sbdRecognitionEnabled ? '090123' : 'Tắt'}
+                      className="w-full min-w-0 bg-transparent text-slate-800 text-xs font-bold font-mono text-center focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="col-span-6 sm:col-span-3 lg:w-[100px] shrink-0 flex items-center gap-1 bg-white border border-indigo-300 rounded-lg px-1.5 h-[32px] focus-within:ring-2 focus-within:ring-indigo-500">
+                    <span className="text-[10px] font-bold text-indigo-900 shrink-0">Lớp:</span>
+                    <select
+                      value={classNameInput}
+                      onChange={e => {
+                        const val = e.target.value;
+                        updateClassNameInput(val);
+                        if (activeSession) {
+                          onClassScopeChange?.(activeSession.id, val);
+                        }
+                        if (currentResult) {
+                          persistEditedRecord(currentResult, { className: val });
+                        }
+                      }}
+                      title="Lớp"
+                      className="w-full min-w-0 bg-transparent text-slate-800 text-xs font-bold focus:outline-none"
+                    >
+                      <option value="">-- Lớp --</option>
+                      {mergeClassLists(sessionClasses, classNameInput).map(cls => (
+                        <option key={cls} value={cls}>
+                          {cls}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              {/* Row 2: [Lưu Sổ Điểm] [Lưu & Tiếp ->] [Phiếu điểm] + Legend all on 1 single line */}
+              <div className="flex flex-wrap lg:flex-nowrap items-center justify-between gap-1.5">
+                <div className="flex items-center gap-1.5 flex-1 min-w-0">
+                  <button
+                    onClick={() => void handleSaveCurrent()}
+                    className="flex-1 lg:flex-none h-[34px] px-2.5 xl:px-3 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-lg shadow-xs transition flex items-center justify-center gap-1 text-[11px] xl:text-xs whitespace-nowrap"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>{activeSavedRecordId ? 'Cập Nhật Điểm' : 'Lưu Sổ Điểm'}</span>
+                  </button>
+
+                  {!isCameraActive && (() => {
+                    const isBatchMode = batchQueue.length > 0;
+                    const totalItems = isBatchMode ? batchQueue.length : sessionReviewItems.length;
+                    const curPos = isBatchMode ? batchIdx : activeReviewIdx;
+                    const isAtEnd = totalItems <= 1 || curPos >= totalItems - 1;
+                    return (
+                      <button
+                        onClick={handleSaveAndNext}
+                        title={
+                          isAtEnd
+                            ? activeSavedRecordId
+                              ? 'Đã ở bài cuối (bấm để cập nhật)'
+                              : 'Lưu bài cuối'
+                            : 'Lưu và chuyển sang bài tiếp theo'
+                        }
+                        className={`flex-1 lg:flex-none h-[34px] px-2.5 xl:px-3 text-white font-bold rounded-lg shadow-xs transition flex items-center justify-center gap-1 text-[11px] xl:text-xs whitespace-nowrap ${
+                          isAtEnd
+                            ? 'bg-teal-600 hover:bg-teal-700'
+                            : 'bg-emerald-600 hover:bg-emerald-700'
+                        }`}
+                      >
+                        <span>
+                          {isAtEnd
+                            ? activeSavedRecordId
+                              ? 'Đã ở bài cuối'
+                              : 'Lưu (Bài cuối)'
+                            : 'Lưu & Tiếp ➔'}
+                        </span>
+                      </button>
+                    );
+                  })()}
+
+                  <button
+                    onClick={() => {
+                      const finalRec: GradedRecord = {
+                        id: activeSavedRecordId || 'PREVIEW_' + Date.now(),
+                        timestamp: activeSavedTimestampRef.current || new Date().toLocaleString('vi-VN'),
+                        sessionId: activeSession?.id || '',
+                        sessionName: activeSession?.name || '',
+                        studentName: studentNameInput || currentResult.studentName,
+                        studentId: studentIdInput.trim() || currentResult.studentId || '',
+                        className: classNameInput || 'Chưa rõ lớp',
+                        examCode: currentResult.examCode,
+                        scoreP1: currentResult.scoreP1,
+                        scoreP2: currentResult.scoreP2,
+                        scoreP3: currentResult.scoreP3,
+                        scoreP4: currentResult.scoreP4,
+                        totalScore: currentResult.totalScore,
+                        annotatedImgData: currentResult.annotatedDataUrl,
+                        breakdownP1: currentResult.p1Results,
+                        breakdownP2: currentResult.p2Results,
+                        breakdownP3: currentResult.p3Results,
+                        breakdownP4: currentResult.p4Results
+                      };
+                      onViewScorecard(finalRec);
+                    }}
+                    className="h-[34px] px-2.5 bg-white hover:bg-blue-50 text-blue-800 border border-blue-300 font-bold rounded-lg shadow-2xs text-[11px] xl:text-xs flex items-center gap-1 transition whitespace-nowrap shrink-0"
+                    title="Xem phiếu điểm"
+                  >
+                    <Eye className="w-3.5 h-3.5 text-blue-600" />
+                    <span>Phiếu điểm</span>
+                  </button>
+                </div>
+
+                {/* Color dot legend right on the bottom action row */}
+                <div className="shrink-0 flex items-center gap-2 text-[11px] text-slate-600 font-medium pl-1">
+                  <span className="flex items-center gap-1 whitespace-nowrap">
+                    <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 inline-block" /> Đúng
+                  </span>
+                  <span className="flex items-center gap-1 whitespace-nowrap">
+                    <span className="w-2.5 h-2.5 rounded-full bg-rose-500 inline-block" /> Sai
+                  </span>
+                  <span className="flex items-center gap-1 whitespace-nowrap">
+                    <span className="w-2.5 h-2.5 rounded-full bg-amber-400 inline-block" /> Đ/a chuẩn
+                  </span>
+                </div>
               </div>
 
               {saveNotice && (
-                <div className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 text-[11px] font-semibold">
+                <div className="px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-900 text-[10px] font-semibold truncate" title={saveNotice}>
                   {saveNotice}
                 </div>
               )}
             </div>
           )}
-
-          {/* Simple dot legend */}
-          <div className="shrink-0 flex items-center justify-center gap-3 text-[11px] py-0.5 text-slate-500">
-            <span className="flex items-center gap-1">
-              <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 inline-block" /> Đúng
-            </span>
-            <span className="flex items-center gap-1">
-              <span className="w-2.5 h-2.5 rounded-full bg-rose-500 inline-block" /> Sai
-            </span>
-            <span className="flex items-center gap-1">
-              <span className="w-2.5 h-2.5 rounded-full bg-amber-400 inline-block" /> Đáp án chuẩn
-            </span>
-          </div>
         </div>
 
-        {/* RIGHT: SCORECARD & QUESTION AUDIT INSPECTOR */}
-        <div className="lg:col-span-5 bg-white rounded-xl sm:rounded-2xl shadow-sm border border-slate-200 p-2.5 sm:p-3.5 lg:p-2.5 flex flex-col space-y-2 lg:space-y-2 lg:min-h-0 lg:h-full">
+        {/* RIGHT: SCORECARD & QUESTION AUDIT INSPECTOR (40% width, independent scroll) */}
+        <div className="bg-white rounded-xl sm:rounded-2xl shadow-sm border border-slate-200 p-2 sm:p-2.5 flex flex-col gap-2 lg:min-h-0 lg:h-full">
             {/* SCORE SUMMARY CARD */}
             <div className="shrink-0 bg-gradient-to-br from-indigo-950 via-indigo-900 to-indigo-800 text-white rounded-2xl p-3.5 lg:p-3 shadow-sm relative overflow-hidden">
               <div className="flex flex-wrap items-center justify-between gap-2">

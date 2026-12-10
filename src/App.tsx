@@ -74,10 +74,12 @@ import {
   deleteSubmissionFromCloud,
   clearSubmissionsFromCloud,
   reauthorizePrimaryDriveToken,
+  DriveSyncAuthError,
   testConnection,
   logout
 } from './services/firebase';
 import {
+  DriveAuthError,
   createDriveFolder,
   uploadFileToDrive,
   getOrCreateSyncFolder,
@@ -1674,7 +1676,13 @@ export default function App() {
   // Optimized incremental sync: push changed sessions, compress & upload unsynced images to Google Drive (OMR_Data_Sync), then sync scores + driveFileId to Firestore
   const handleSyncPendingToCloud = async (
     onProgress?: (info: CloudSyncProgressInfo) => void
-  ): Promise<{ syncedSessions: number; syncedRecords: number; syncedImages: number; alreadyUpToDate: boolean } | null> => {
+  ): Promise<{
+    syncedSessions: number;
+    syncedRecords: number;
+    syncedImages: number;
+    alreadyUpToDate: boolean;
+    driveWarning?: string;
+  } | null> => {
     if (!user || !canGrade) {
       handleRequireGradingAuth();
       return null;
@@ -1725,6 +1733,7 @@ export default function App() {
     let syncedSessions = 0;
     let syncedRecords = 0;
     let syncedImages = 0;
+    let driveWarning: string | undefined;
     const syncedUpdatesMap = new Map<string, GradedRecord>();
 
     const flushSyncedUpdates = () => {
@@ -1736,7 +1745,7 @@ export default function App() {
           return upd
             ? {
                 ...r,
-                driveFileId: upd.driveFileId,
+                ...(upd.driveFileId ? { driveFileId: upd.driveFileId } : {}),
                 syncedToCloud: true
               }
             : r;
@@ -1766,46 +1775,80 @@ export default function App() {
       );
 
       if (recordsNeedingDriveImage.length > 0) {
-        onProgress?.({
-          phase: 'images',
-          current: 0,
-          total: recordsNeedingDriveImage.length,
-          message: `Đang chuẩn bị thư mục OMR_Data_Sync trên Google Drive...`
-        });
-        const syncFolderId = await getOrCreateSyncFolder(true);
-
-        for (let i = 0; i < recordsNeedingDriveImage.length; i++) {
-          const rec = recordsNeedingDriveImage[i];
+        let syncFolderId: string | null = null;
+        try {
           onProgress?.({
             phase: 'images',
-            current: i + 1,
+            current: 0,
             total: recordsNeedingDriveImage.length,
-            message: `Đang đồng bộ ảnh ${i + 1}/${recordsNeedingDriveImage.length}...`
+            message: `Đang chuẩn bị thư mục OMR_Data_Sync trên Google Drive...`
           });
+          syncFolderId = await getOrCreateSyncFolder(true);
+        } catch (driveInitErr: any) {
+          console.warn('Drive sync folder/auth skipped:', driveInitErr);
+          driveWarning =
+            driveInitErr?.message ||
+            'Chưa thể kết nối Google Drive để tải ảnh bài thi. Điểm số vẫn sẽ được đồng bộ lên Cloud Firestore.';
+          // Fall back to syncing all unsynced scores/records to Firestore without blocking
+          recordsNeedingDriveImage.forEach(r => {
+            if (r.syncedToCloud !== true) {
+              recordsMetadataOnly.push(r);
+            }
+          });
+        }
 
-          const rawImg = rec.annotatedImgData || (await getProofImage(rec.id));
-          let nextDriveFileId = rec.driveFileId;
-          if (rawImg) {
-            const compressed = await compressExamImage(rawImg, {
-              maxWidth: 1100,
-              quality: 0.65,
-              maxBytes: 120 * 1024
+        if (syncFolderId) {
+          for (let i = 0; i < recordsNeedingDriveImage.length; i++) {
+            const rec = recordsNeedingDriveImage[i];
+            onProgress?.({
+              phase: 'images',
+              current: i + 1,
+              total: recordsNeedingDriveImage.length,
+              message: `Đang đồng bộ ảnh ${i + 1}/${recordsNeedingDriveImage.length}...`
             });
-            nextDriveFileId = await uploadExamImageToSyncDrive(rec, compressed.blob, syncFolderId);
-            syncedImages++;
-          }
 
-          const updatedRec: GradedRecord = {
-            ...rec,
-            ...(nextDriveFileId ? { driveFileId: nextDriveFileId } : {}),
-            syncedToCloud: true
-          };
-          await syncSubmissionToCloud(updatedRec);
-          syncedUpdatesMap.set(rec.id, updatedRec);
-          syncedRecords++;
+            const rawImg = rec.annotatedImgData || (await getProofImage(rec.id));
+            let nextDriveFileId = rec.driveFileId;
+            if (rawImg) {
+              try {
+                const compressed = await compressExamImage(rawImg, {
+                  maxWidth: 1100,
+                  quality: 0.65,
+                  maxBytes: 120 * 1024
+                });
+                nextDriveFileId = await uploadExamImageToSyncDrive(rec, compressed.blob, syncFolderId);
+                syncedImages++;
+              } catch (driveUploadErr: any) {
+                console.warn('Drive image upload interrupted:', driveUploadErr);
+                if (
+                  driveUploadErr instanceof DriveSyncAuthError ||
+                  driveUploadErr instanceof DriveAuthError
+                ) {
+                  driveWarning = driveUploadErr.message;
+                  // Sync remaining unsynced records' metadata/scores to Firestore so nothing is lost
+                  for (let j = i; j < recordsNeedingDriveImage.length; j++) {
+                    if (recordsNeedingDriveImage[j].syncedToCloud !== true) {
+                      recordsMetadataOnly.push(recordsNeedingDriveImage[j]);
+                    }
+                  }
+                  break;
+                }
+                throw driveUploadErr;
+              }
+            }
 
-          if ((i + 1) % 15 === 0) {
-            flushSyncedUpdates();
+            const updatedRec: GradedRecord = {
+              ...rec,
+              ...(nextDriveFileId ? { driveFileId: nextDriveFileId } : {}),
+              syncedToCloud: true
+            };
+            await syncSubmissionToCloud(updatedRec);
+            syncedUpdatesMap.set(rec.id, updatedRec);
+            syncedRecords++;
+
+            if ((i + 1) % 15 === 0) {
+              flushSyncedUpdates();
+            }
           }
         }
       }
@@ -1838,7 +1881,7 @@ export default function App() {
     writeSyncedSessionSignatures(user.uid, nextSigMap);
     flushSyncedUpdates();
 
-    return { syncedSessions, syncedRecords, syncedImages, alreadyUpToDate: false };
+    return { syncedSessions, syncedRecords, syncedImages, alreadyUpToDate: false, driveWarning };
   };
 
   // Restore signed-in teacher's own sessions & graded records from Cloud Firestore, then queue missing Drive images in background
@@ -1852,6 +1895,7 @@ export default function App() {
     totalCloudSessions: number;
     totalCloudRecords: number;
     queuedDriveImages: number;
+    driveWarning?: string;
   } | null> => {
     if (!user || !canGrade) {
       handleRequireGradingAuth();
@@ -1987,12 +2031,18 @@ export default function App() {
     });
 
     let queuedDriveImages = 0;
+    let driveWarning: string | undefined;
     if (driveMissingRecords.length > 0) {
       let driveToken: string | null = null;
       try {
         driveToken = await reauthorizePrimaryDriveToken(Boolean(options?.interactiveDrive));
-      } catch (err) {
+      } catch (err: any) {
         console.warn('Drive reauthorization skipped/cancelled during restore:', err);
+        if (options?.interactiveDrive) {
+          driveWarning =
+            err?.message ||
+            'Chưa hoàn tất cấp quyền Google Drive nên chưa tải ngầm được ảnh bài thi.';
+        }
       }
 
       if (driveToken) {
@@ -2007,7 +2057,8 @@ export default function App() {
       newlyAddedRecords: restoredNewOrMergedCount,
       totalCloudSessions: normalizedCloudSessions.length,
       totalCloudRecords: cloudRecords.length,
-      queuedDriveImages
+      queuedDriveImages,
+      driveWarning
     };
   };
 
@@ -2179,7 +2230,7 @@ export default function App() {
       <main
         className={
           isScannerDesktopFit
-            ? 'flex-1 max-w-7xl w-full mx-auto p-2.5 sm:p-4 lg:py-2 lg:px-5 lg:min-h-0 lg:flex lg:flex-col lg:overflow-hidden'
+            ? 'flex-1 max-w-[1440px] w-full mx-auto p-2.5 sm:p-4 lg:py-1.5 lg:px-4 lg:min-h-0 lg:flex lg:flex-col lg:overflow-hidden'
             : 'flex-1 max-w-7xl w-full mx-auto p-3 sm:p-6 lg:p-6'
         }
       >
@@ -2347,10 +2398,10 @@ export default function App() {
           )}
         </main>
 
-      {/* FOOTER */}
+      {/* FOOTER (hidden on desktop Scanner mode to preserve full height for exam sheet inspection) */}
       <footer
         className={`shrink-0 mt-auto border-t border-slate-200 bg-white text-center text-xs text-slate-500 ${
-          isScannerDesktopFit ? 'py-2.5 lg:py-1.5' : 'py-5'
+          isScannerDesktopFit ? 'py-2.5 lg:hidden' : 'py-5'
         }`}
       >
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-2.5">
