@@ -7,9 +7,29 @@
 const DB_NAME = 'omr_image_store_v1';
 const STORE_NAME = 'sheet_images';
 const DB_VERSION = 1;
+const KEY_SEP = '::';
 
 let dbPromise: Promise<IDBDatabase> | null = null;
+let activeNamespace = 'guest';
 const memoryFallback = new Map<string, string>();
+
+function normalizeNamespace(ns?: string | null): string {
+  const cleaned = (ns || '').trim().toLowerCase();
+  if (!cleaned) return 'guest';
+  return cleaned.replace(/[^a-z0-9._@-]/g, '_');
+}
+
+function toScopedKey(recordId: string, namespace: string = activeNamespace): string {
+  return `${namespace}${KEY_SEP}${recordId}`;
+}
+
+export function setActiveImageStoreNamespace(namespace?: string | null): void {
+  activeNamespace = normalizeNamespace(namespace);
+}
+
+export function getActiveImageStoreNamespace(): string {
+  return activeNamespace;
+}
 
 function getDb(): Promise<IDBDatabase> {
   if (dbPromise) return dbPromise;
@@ -51,20 +71,71 @@ function getDb(): Promise<IDBDatabase> {
 }
 
 /**
- * Save an annotated sheet image dataUrl to IndexedDB
+ * Migrates unscoped legacy proof images (keys without "::") belonging to the verified owner
+ * into that account's isolated namespace and removes the bare legacy keys.
  */
-export async function saveProofImage(recordId: string, dataUrl: string): Promise<void> {
-  if (!recordId || !dataUrl) return;
+export async function migrateLegacyImagesToNamespace(
+  namespace: string,
+  recordIds: string[]
+): Promise<void> {
+  const targetNs = normalizeNamespace(namespace);
+  if (targetNs === 'guest' || !recordIds || recordIds.length === 0) return;
 
-  // Cache in memory for instant synchronous lookup
-  memoryFallback.set(recordId, dataUrl);
+  const uniqueIds = Array.from(new Set(recordIds.filter(Boolean)));
+  if (uniqueIds.length === 0) return;
 
   try {
     const db = await getDb();
-    return new Promise((resolve, reject) => {
+    await new Promise<void>((resolve) => {
       const tx = db.transaction(STORE_NAME, 'readwrite');
       const store = tx.objectStore(STORE_NAME);
-      const req = store.put(dataUrl, recordId);
+
+      uniqueIds.forEach(id => {
+        const scopedKey = toScopedKey(id, targetNs);
+        const getReq = store.get(id);
+        getReq.onsuccess = () => {
+          const val = getReq.result as string | undefined;
+          if (val) {
+            store.put(val, scopedKey);
+            store.delete(id);
+            memoryFallback.set(scopedKey, val);
+            memoryFallback.delete(id);
+          }
+        };
+      });
+
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  } catch {
+    // Fallback: migrate in-memory entries if any
+    uniqueIds.forEach(id => {
+      const val = memoryFallback.get(id);
+      if (val) {
+        memoryFallback.set(toScopedKey(id, targetNs), val);
+        memoryFallback.delete(id);
+      }
+    });
+  }
+}
+
+/**
+ * Save an annotated sheet image dataUrl to IndexedDB under the active Gmail namespace
+ */
+export async function saveProofImage(recordId: string, dataUrl: string): Promise<void> {
+  if (!recordId || !dataUrl || activeNamespace === 'guest') return;
+
+  const scopedKey = toScopedKey(recordId);
+
+  // Cache in memory for instant synchronous lookup
+  memoryFallback.set(scopedKey, dataUrl);
+
+  try {
+    const db = await getDb();
+    return new Promise((resolve) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      const store = tx.objectStore(STORE_NAME);
+      const req = store.put(dataUrl, scopedKey);
       req.onsuccess = () => resolve();
       req.onerror = () => {
         console.warn('Failed to put image into IndexedDB:', req.error);
@@ -77,14 +148,16 @@ export async function saveProofImage(recordId: string, dataUrl: string): Promise
 }
 
 /**
- * Retrieve an annotated sheet image by record ID
+ * Retrieve an annotated sheet image by record ID strictly within the active Gmail namespace
  */
 export async function getProofImage(recordId: string): Promise<string | null> {
-  if (!recordId) return null;
+  if (!recordId || activeNamespace === 'guest') return null;
+
+  const scopedKey = toScopedKey(recordId);
 
   // Check memory cache first
-  if (memoryFallback.has(recordId)) {
-    return memoryFallback.get(recordId) || null;
+  if (memoryFallback.has(scopedKey)) {
+    return memoryFallback.get(scopedKey) || null;
   }
 
   try {
@@ -92,11 +165,11 @@ export async function getProofImage(recordId: string): Promise<string | null> {
     return new Promise((resolve) => {
       const tx = db.transaction(STORE_NAME, 'readonly');
       const store = tx.objectStore(STORE_NAME);
-      const req = store.get(recordId);
+      const req = store.get(scopedKey);
       req.onsuccess = () => {
         const result = req.result as string | undefined;
         if (result) {
-          memoryFallback.set(recordId, result);
+          memoryFallback.set(scopedKey, result);
           resolve(result);
         } else {
           resolve(null);
@@ -107,23 +180,24 @@ export async function getProofImage(recordId: string): Promise<string | null> {
       };
     });
   } catch {
-    return memoryFallback.get(recordId) || null;
+    return memoryFallback.get(scopedKey) || null;
   }
 }
 
 /**
- * Delete an image from storage
+ * Delete an image from storage strictly within the active Gmail namespace
  */
 export async function deleteProofImage(recordId: string): Promise<void> {
-  if (!recordId) return;
-  memoryFallback.delete(recordId);
+  if (!recordId || activeNamespace === 'guest') return;
+  const scopedKey = toScopedKey(recordId);
+  memoryFallback.delete(scopedKey);
 
   try {
     const db = await getDb();
     return new Promise((resolve) => {
       const tx = db.transaction(STORE_NAME, 'readwrite');
       const store = tx.objectStore(STORE_NAME);
-      const req = store.delete(recordId);
+      const req = store.delete(scopedKey);
       req.onsuccess = () => resolve();
       req.onerror = () => resolve();
     });
@@ -133,12 +207,13 @@ export async function deleteProofImage(recordId: string): Promise<void> {
 }
 
 /**
- * Delete multiple images from storage
+ * Delete multiple images from storage strictly within the active Gmail namespace
  */
 export async function deleteProofImages(recordIds: string[]): Promise<void> {
-  if (!recordIds || recordIds.length === 0) return;
-  for (const id of recordIds) {
-    memoryFallback.delete(id);
+  if (!recordIds || recordIds.length === 0 || activeNamespace === 'guest') return;
+  const scopedKeys = recordIds.map(id => toScopedKey(id));
+  for (const key of scopedKeys) {
+    memoryFallback.delete(key);
   }
 
   try {
@@ -146,8 +221,8 @@ export async function deleteProofImages(recordIds: string[]): Promise<void> {
     return new Promise((resolve) => {
       const tx = db.transaction(STORE_NAME, 'readwrite');
       const store = tx.objectStore(STORE_NAME);
-      for (const id of recordIds) {
-        store.delete(id);
+      for (const key of scopedKeys) {
+        store.delete(key);
       }
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
@@ -158,18 +233,36 @@ export async function deleteProofImages(recordIds: string[]): Promise<void> {
 }
 
 /**
- * Clear all images from storage
+ * Clear all images belonging ONLY to the currently active Gmail namespace
+ * (never touches other Gmail accounts' local images on a shared device)
  */
 export async function clearAllProofImages(): Promise<void> {
-  memoryFallback.clear();
+  if (activeNamespace === 'guest') return;
+  const prefix = `${activeNamespace}${KEY_SEP}`;
+
+  for (const key of Array.from(memoryFallback.keys())) {
+    if (key.startsWith(prefix)) {
+      memoryFallback.delete(key);
+    }
+  }
+
   try {
     const db = await getDb();
     return new Promise((resolve) => {
       const tx = db.transaction(STORE_NAME, 'readwrite');
       const store = tx.objectStore(STORE_NAME);
-      const req = store.clear();
-      req.onsuccess = () => resolve();
-      req.onerror = () => resolve();
+      const req = store.getAllKeys();
+      req.onsuccess = () => {
+        const allKeys = Array.isArray(req.result) ? req.result : [];
+        for (const rawKey of allKeys) {
+          const strKey = String(rawKey);
+          if (strKey.startsWith(prefix)) {
+            store.delete(rawKey);
+          }
+        }
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
     });
   } catch {
     // Ignore
@@ -177,10 +270,20 @@ export async function clearAllProofImages(): Promise<void> {
 }
 
 /**
- * List all record IDs that currently have an image stored locally (IndexedDB or memory fallback)
+ * List all record IDs that currently have an image stored locally for the active Gmail namespace
  */
 export async function getAllStoredProofImageIds(): Promise<Set<string>> {
-  const ids = new Set<string>(memoryFallback.keys());
+  const ids = new Set<string>();
+  if (activeNamespace === 'guest') return ids;
+  const prefix = `${activeNamespace}${KEY_SEP}`;
+
+  for (const key of memoryFallback.keys()) {
+    if (key.startsWith(prefix)) {
+      const recId = key.slice(prefix.length);
+      if (recId) ids.add(recId);
+    }
+  }
+
   try {
     const db = await getDb();
     const idbKeys = await new Promise<string[]>((resolve) => {
@@ -194,10 +297,13 @@ export async function getAllStoredProofImageIds(): Promise<Set<string>> {
       req.onerror = () => resolve([]);
     });
     idbKeys.forEach(k => {
-      if (k) ids.add(k);
+      if (k.startsWith(prefix)) {
+        const recId = k.slice(prefix.length);
+        if (recId) ids.add(recId);
+      }
     });
   } catch {
-    // Fallback already includes memory keys
+    // Fallback already includes memory keys for this namespace
   }
   return ids;
 }

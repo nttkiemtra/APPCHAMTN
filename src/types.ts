@@ -82,6 +82,31 @@ export interface OMRGradingResult {
   blockOffsets?: SheetBlockOffsets;
 }
 
+export type CalibrationBlockKind =
+  | 'examCode'
+  | 'sbd'
+  | 'p1'
+  | 'p2'
+  | 'p3'
+  | 'p4_bubbles'
+  | 'p4_text';
+
+export interface CalibrationBlock {
+  id: string;
+  kind: CalibrationBlockKind;
+  label: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  rows: number;
+  cols: number;
+  startIndex: number;
+  colLabels?: string[];
+  rowLabels?: string[];
+  enabled?: boolean;
+}
+
 export interface LearnedTemplateLayout {
   canvasWidth: number;
   canvasHeight: number;
@@ -98,6 +123,8 @@ export interface LearnedTemplateLayout {
   p2Mode?: 'equal' | 'ladder';
   p3ScoreEach: number;
   p4ScoreEach: number;
+  p1RowsPerCol?: number;
+  p4Mode?: 'text' | 'bubbles';
   p1Coords?: { q: number; options: { opt: string; x: number; y: number }[] }[];
   p2Coords?: { q: number; subs: { sub: string; xd: number; xs: number; y: number }[] }[];
   p3Coords?: { item: number; options: { opt: string; x: number; y: number }[] }[];
@@ -107,6 +134,7 @@ export interface LearnedTemplateLayout {
   examCodeYs?: number[];
   sbdCols?: number[];
   sbdYs?: number[];
+  calibrationBlocks?: CalibrationBlock[];
   learnedAt?: string;
 }
 

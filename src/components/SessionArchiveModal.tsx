@@ -114,14 +114,14 @@ export const SessionArchiveModal: React.FC<SessionArchiveModalProps> = ({
           </div>
           <button
             onClick={onClose}
-            className="text-slate-400 hover:text-slate-700 p-1.5 rounded-lg transition"
+            className="w-10 h-10 sm:w-8 sm:h-8 flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 rounded-xl transition shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Summary & Filters */}
-        <div className="px-5 py-3 bg-white border-b border-slate-200 space-y-3">
+        <div className="px-4 sm:px-5 py-3 bg-white border-b border-slate-200 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="flex flex-wrap items-center gap-2">
               <span className="px-2.5 py-1 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-800 font-bold">
@@ -145,15 +145,15 @@ export const SessionArchiveModal: React.FC<SessionArchiveModalProps> = ({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2">
             <div className="flex items-center gap-2 flex-wrap">
-              <Calendar className="w-4 h-4 text-slate-500" />
+              <Calendar className="w-4 h-4 text-slate-500 shrink-0" />
               <span className="text-xs font-bold text-slate-700">Năm học:</span>
               <select
                 value={effectiveYearFilter}
                 onChange={e => setYearFilter(e.target.value)}
                 disabled={sessions.length === 0}
-                className="text-xs font-bold px-2.5 py-1.5 rounded-lg border border-slate-300 bg-slate-50 text-slate-800 disabled:opacity-60"
+                className="flex-1 sm:flex-none min-h-[40px] sm:min-h-[34px] text-xs font-bold px-2.5 py-1.5 rounded-lg border border-slate-300 bg-slate-50 text-slate-800 disabled:opacity-60"
               >
                 <option value="ALL">
                   {sessions.length === 0 ? '-- Trống --' : `Tất cả năm học (${sessions.length})`}
@@ -166,20 +166,20 @@ export const SessionArchiveModal: React.FC<SessionArchiveModalProps> = ({
               </select>
             </div>
 
-            <div className="flex items-center gap-2 flex-wrap">
-              <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl text-xs font-bold">
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2 flex-wrap">
+              <div className="grid grid-cols-3 sm:flex items-center gap-1 bg-slate-100 p-1 rounded-xl text-xs font-bold">
                 {(['ALL', 'ACTIVE', 'ARCHIVED'] as const).map(st => (
                   <button
                     key={st}
                     type="button"
                     onClick={() => setStatusFilter(st)}
-                    className={`px-3 py-1 rounded-lg transition ${
+                    className={`min-h-[38px] sm:min-h-0 px-2.5 sm:px-3 py-1 rounded-lg transition text-center ${
                       statusFilter === st
                         ? 'bg-white text-indigo-700 shadow-xs'
                         : 'text-slate-600 hover:text-slate-900'
                     }`}
                   >
-                    {st === 'ALL' ? 'Tất cả' : st === 'ACTIVE' ? 'Đang dạy' : 'Đã lưu trữ'}
+                    {st === 'ALL' ? 'Tất cả' : st === 'ACTIVE' ? 'Đang dạy' : 'Lưu trữ'}
                   </button>
                 ))}
               </div>
@@ -192,7 +192,7 @@ export const SessionArchiveModal: React.FC<SessionArchiveModalProps> = ({
                     setFeedbackNotice(null);
                     setPendingDeleteAll(true);
                   }}
-                  className="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold rounded-xl shadow-xs transition flex items-center gap-1.5"
+                  className="w-full sm:w-auto min-h-[40px] sm:min-h-[34px] px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold rounded-xl shadow-xs transition flex items-center justify-center gap-1.5"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                   <span>Xóa tất cả đợt cũ</span>
@@ -340,7 +340,7 @@ export const SessionArchiveModal: React.FC<SessionArchiveModalProps> = ({
                           onSelectActiveSession(sess.id);
                           onClose();
                         }}
-                        className="px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-lg text-[11px] font-bold self-start sm:self-center whitespace-nowrap"
+                        className="w-full sm:w-auto min-h-[40px] sm:min-h-[30px] px-3 sm:px-2.5 py-1.5 sm:py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-xl sm:rounded-lg text-xs sm:text-[11px] font-bold self-start sm:self-center whitespace-nowrap"
                       >
                         Chọn chấm đợt này
                       </button>
@@ -348,7 +348,7 @@ export const SessionArchiveModal: React.FC<SessionArchiveModalProps> = ({
                   </div>
 
                   {/* Per-session actions */}
-                  <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center gap-2 text-xs">
+                  <div className="pt-2 border-t border-slate-100 grid grid-cols-1 sm:flex sm:flex-wrap items-center gap-2 text-xs">
                     <button
                       type="button"
                       disabled={sessRecords.length === 0 || exportingId === sess.id}
@@ -360,17 +360,17 @@ export const SessionArchiveModal: React.FC<SessionArchiveModalProps> = ({
                           setExportingId(null);
                         }
                       }}
-                      className="px-3 py-1.5 bg-amber-500 hover:bg-amber-600 disabled:opacity-40 text-white font-bold rounded-lg transition flex items-center gap-1.5"
+                      className="min-h-[40px] sm:min-h-[32px] px-3 py-1.5 bg-amber-500 hover:bg-amber-600 disabled:opacity-40 text-white font-bold rounded-xl sm:rounded-lg transition flex items-center justify-center gap-1.5"
                       title="Tải xuống toàn bộ ảnh + điểm + đáp án của đợt này thành 1 file .ZIP trước khi dọn dẹp"
                     >
-                      <Package className="w-3.5 h-3.5" />
+                      <Package className="w-3.5 h-3.5 shrink-0" />
                       <span>{exportingId === sess.id ? 'Đang nén ZIP...' : 'Tải ZIP Sao Lưu Đợt Này'}</span>
                     </button>
 
                     <button
                       type="button"
                       onClick={() => onToggleArchiveSession(sess.id)}
-                      className={`px-3 py-1.5 font-bold rounded-lg border transition flex items-center gap-1.5 ${
+                      className={`min-h-[40px] sm:min-h-[32px] px-3 py-1.5 font-bold rounded-xl sm:rounded-lg border transition flex items-center justify-center gap-1.5 ${
                         sess.isArchived
                           ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-200'
                           : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-300'
@@ -383,12 +383,12 @@ export const SessionArchiveModal: React.FC<SessionArchiveModalProps> = ({
                     >
                       {sess.isArchived ? (
                         <>
-                          <ArchiveRestore className="w-3.5 h-3.5" />
+                          <ArchiveRestore className="w-3.5 h-3.5 shrink-0" />
                           <span>Khôi phục về Chấm Bài</span>
                         </>
                       ) : (
                         <>
-                          <Archive className="w-3.5 h-3.5" />
+                          <Archive className="w-3.5 h-3.5 shrink-0" />
                           <span>Lưu trữ (Ẩn khỏi Chấm Bài)</span>
                         </>
                       )}
@@ -401,10 +401,10 @@ export const SessionArchiveModal: React.FC<SessionArchiveModalProps> = ({
                           setFeedbackNotice(null);
                           setPendingConfirm({ sessionId: sess.id, type: 'strip' });
                         }}
-                        className="px-3 py-1.5 bg-orange-50 hover:bg-orange-100 text-orange-800 border border-orange-200 font-bold rounded-lg transition flex items-center gap-1.5"
+                        className="min-h-[40px] sm:min-h-[32px] px-3 py-1.5 bg-orange-50 hover:bg-orange-100 text-orange-800 border border-orange-200 font-bold rounded-xl sm:rounded-lg transition flex items-center justify-center gap-1.5"
                         title="Chỉ xóa ảnh nặng trong bộ nhớ trình duyệt, vẫn giữ lại toàn bộ bảng điểm của đợt này"
                       >
-                        <ImageOff className="w-3.5 h-3.5" />
+                        <ImageOff className="w-3.5 h-3.5 shrink-0" />
                         <span>Dọn ảnh nhẹ máy (Giữ điểm)</span>
                       </button>
                     )}
@@ -416,10 +416,10 @@ export const SessionArchiveModal: React.FC<SessionArchiveModalProps> = ({
                         setFeedbackNotice(null);
                         setPendingConfirm({ sessionId: sess.id, type: 'delete' });
                       }}
-                      className="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold rounded-lg transition flex items-center gap-1.5 ml-auto"
+                      className="min-h-[40px] sm:min-h-[32px] px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold rounded-xl sm:rounded-lg transition flex items-center justify-center gap-1.5 sm:ml-auto"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>Xóa đợt & bài thi</span>
+                      <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>Xóa đợt &amp; bài thi</span>
                     </button>
                   </div>
 
@@ -498,7 +498,7 @@ export const SessionArchiveModal: React.FC<SessionArchiveModalProps> = ({
         </div>
 
         {/* Footer tip */}
-        <div className="px-5 py-3 border-t border-slate-200 bg-white flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+        <div className="px-4 sm:px-5 py-3 border-t border-slate-200 bg-white flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center justify-between gap-2 text-[11px] text-slate-500">
           <div className="flex items-center gap-1.5">
             <AlertTriangle className="w-3.5 h-3.5 text-amber-500 flex-shrink-0" />
             <span>
@@ -508,7 +508,7 @@ export const SessionArchiveModal: React.FC<SessionArchiveModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-1.5 bg-slate-800 hover:bg-slate-900 text-white font-bold rounded-xl text-xs"
+            className="w-full sm:w-auto min-h-[40px] sm:min-h-[34px] px-4 py-1.5 bg-slate-800 hover:bg-slate-900 text-white font-bold rounded-xl text-xs"
           >
             Đóng
           </button>

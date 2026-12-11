@@ -62,17 +62,14 @@ import {
   deleteProofImages,
   clearAllProofImages,
   getAllStoredProofImageIds,
+  setActiveImageStoreNamespace,
+  migrateLegacyImagesToNamespace,
   compressExamImage
 } from './services/imageStore';
 import {
+  auth,
   initAuth,
-  syncSessionToCloud,
-  syncSubmissionToCloud,
   fetchAllUserDataFromCloud,
-  isQuotaExceededError,
-  deleteSessionFromCloud,
-  deleteSubmissionFromCloud,
-  clearSubmissionsFromCloud,
   reauthorizePrimaryDriveToken,
   DriveSyncAuthError,
   testConnection,
@@ -83,8 +80,13 @@ import {
   createDriveFolder,
   uploadFileToDrive,
   getOrCreateSyncFolder,
+  getOrCreateSessionClassSyncFolder,
   uploadExamImageToSyncDrive,
   downloadSyncedExamImageFromDrive,
+  syncSessionDataJsonToDrive,
+  syncWorkspaceIndexToDrive,
+  trashSessionDataOnDrive,
+  fetchAllGradingDataFromDrive,
   clearSyncFolderCache
 } from './services/drive';
 import { generateLmsCsv } from './services/lms';
@@ -166,6 +168,295 @@ const DEFAULT_SESSIONS: ExamSession[] = [
   }
 ];
 
+const ACCOUNT_STORAGE_PREFIX = 'omr_acct';
+
+function getAccountStorageKey(account?: { email?: string | null; uid?: string | null } | null): string {
+  const raw = (account?.email || account?.uid || '').trim().toLowerCase();
+  if (!raw) return 'guest';
+  return raw.replace(/[^a-z0-9._@-]/g, '_');
+}
+
+function getScopedStorageKey(accountKey: string, suffix: string): string {
+  return `${ACCOUNT_STORAGE_PREFIX}::${accountKey}::${suffix}`;
+}
+
+function normalizeStoredSessions(parsed: ExamSession[]): ExamSession[] {
+  return parsed.map(s => {
+    const normalizedClasses = mergeClassLists(
+      s.classes,
+      parseClassListInput(s.className || '')
+    );
+    const resolvedTemplateId = REMOVED_PRESET_IDS.has(s.templateId)
+      ? 'tmpl_htm_12_2_1_1'
+      : s.templateId;
+    const baseKeys: Record<string, AnswerKeyData> =
+      s.answerKeys && Object.keys(s.answerKeys).length > 0
+        ? s.answerKeys
+        : JSON.parse(JSON.stringify(DEFAULT_ANSWER_KEYS));
+    const keysByTemplate = {
+      ...(s.answerKeysByTemplate || {}),
+      [resolvedTemplateId]:
+        s.answerKeysByTemplate?.[resolvedTemplateId] || baseKeys
+    };
+    const configuredFlag = s.answerKeyConfigured !== false;
+    const configuredByTemplate = {
+      ...(s.answerKeyConfiguredByTemplate || {}),
+      [resolvedTemplateId]:
+        s.answerKeyConfiguredByTemplate?.[resolvedTemplateId] ?? configuredFlag
+    };
+    return {
+      ...s,
+      classes: normalizedClasses,
+      className: normalizedClasses.length === 1 ? normalizedClasses[0] : '',
+      templateId: resolvedTemplateId,
+      answerKeys: keysByTemplate[resolvedTemplateId],
+      answerKeyConfigured: configuredByTemplate[resolvedTemplateId],
+      answerKeysByTemplate: keysByTemplate,
+      answerKeyConfiguredByTemplate: configuredByTemplate,
+      scoringByTemplate: s.scoringByTemplate || undefined,
+      academicYear: s.academicYear || '2026 - 2027',
+      semester: s.semester || 'HK1',
+      isArchived: Boolean(s.isArchived)
+    };
+  });
+}
+
+function normalizeStoredTemplates(saved: string | null, ver: string | null): ExamTemplate[] {
+  const presetIds = new Set(DEFAULT_TEMPLATES.map(d => d.id));
+  try {
+    if (ver !== TEMPLATES_STORAGE_VERSION) {
+      if (saved) {
+        const parsed: ExamTemplate[] = JSON.parse(saved);
+        const refreshedDefaults = DEFAULT_TEMPLATES.map(def => {
+          const existing = parsed.find(t => t.id === def.id);
+          return existing?.cameraSensitivity
+            ? { ...def, cameraSensitivity: existing.cameraSensitivity }
+            : def;
+        });
+        const customOnes = parsed.filter(
+          t =>
+            !t.isPreset &&
+            !REMOVED_PRESET_IDS.has(t.id) &&
+            !presetIds.has(t.id)
+        );
+        return [...refreshedDefaults, ...customOnes];
+      }
+      return DEFAULT_TEMPLATES;
+    }
+    if (saved) {
+      const parsed: ExamTemplate[] = JSON.parse(saved);
+      const filtered = parsed.filter(t => !REMOVED_PRESET_IDS.has(t.id));
+      const missingPreset = DEFAULT_TEMPLATES.some(def => !filtered.some(t => t.id === def.id));
+      if (missingPreset) {
+        const customOnes = filtered.filter(t => !presetIds.has(t.id));
+        return [...DEFAULT_TEMPLATES, ...customOnes];
+      }
+      return filtered;
+    }
+    return DEFAULT_TEMPLATES;
+  } catch {
+    return DEFAULT_TEMPLATES;
+  }
+}
+
+function normalizeStoredAnswerKeys(saved: string | null): Record<string, AnswerKeyData> {
+  try {
+    if (!saved) return JSON.parse(JSON.stringify(DEFAULT_ANSWER_KEYS));
+    const parsed: Record<string, AnswerKeyData> = JSON.parse(saved);
+    const validOpts = new Set(['A', 'B', 'C', 'D']);
+    const oldDefaults = new Set(['RAM', 'ROM', 'CPU', 'LAN']);
+    Object.keys(parsed).forEach(code => {
+      const curP4 = parsed[code]?.p4;
+      if (curP4 && oldDefaults.has((curP4[1] || '').trim()) && !validOpts.has((curP4[1] || '').trim())) {
+        parsed[code].p4 = DEFAULT_ANSWER_KEYS[code]?.p4 || { 1: 'A', 2: 'B', 3: 'C', 4: 'D' };
+      }
+    });
+    return parsed;
+  } catch {
+    return JSON.parse(JSON.stringify(DEFAULT_ANSWER_KEYS));
+  }
+}
+
+interface AccountWorkspaceSnapshot {
+  sessions: ExamSession[];
+  activeSessionId: string;
+  templates: ExamTemplate[];
+  answerKeys: Record<string, AnswerKeyData>;
+  records: GradedRecord[];
+  migratedRecordIds: string[];
+}
+
+function loadAccountWorkspace(accountKey: string, uid?: string | null): AccountWorkspaceSnapshot {
+  if (accountKey === 'guest') {
+    const guestSessions: ExamSession[] = JSON.parse(JSON.stringify(DEFAULT_SESSIONS));
+    return {
+      sessions: guestSessions,
+      activeSessionId: guestSessions[0]?.id || '',
+      templates: DEFAULT_TEMPLATES,
+      answerKeys: JSON.parse(JSON.stringify(DEFAULT_ANSWER_KEYS)),
+      records: [],
+      migratedRecordIds: []
+    };
+  }
+
+  const sessionsKey = getScopedStorageKey(accountKey, 'sessions');
+  const recordsKey = getScopedStorageKey(accountKey, 'records');
+  const templatesKey = getScopedStorageKey(accountKey, 'templates');
+  const templatesVerKey = getScopedStorageKey(accountKey, 'templates_version');
+  const answerKeysKey = getScopedStorageKey(accountKey, 'answer_keys');
+  const activeSessKey = getScopedStorageKey(accountKey, 'active_session_id');
+
+  const savedScopedSessions = localStorage.getItem(sessionsKey);
+  const savedScopedRecords = localStorage.getItem(recordsKey);
+  const hasScopedWorkspace = savedScopedSessions !== null || savedScopedRecords !== null;
+
+  if (hasScopedWorkspace) {
+    let loadedSessions: ExamSession[] = [];
+    try {
+      loadedSessions = savedScopedSessions ? normalizeStoredSessions(JSON.parse(savedScopedSessions)) : [];
+    } catch {
+      loadedSessions = [];
+    }
+    let loadedRecords: GradedRecord[] = [];
+    try {
+      loadedRecords = savedScopedRecords ? JSON.parse(savedScopedRecords) : [];
+    } catch {
+      loadedRecords = [];
+    }
+    const savedActive = localStorage.getItem(activeSessKey) || '';
+    const resolvedActive = loadedSessions.some(s => s.id === savedActive)
+      ? savedActive
+      : loadedSessions.find(s => !s.isArchived)?.id || loadedSessions[0]?.id || '';
+    const templates = normalizeStoredTemplates(
+      localStorage.getItem(templatesKey),
+      localStorage.getItem(templatesVerKey)
+    );
+    try {
+      localStorage.setItem(templatesVerKey, TEMPLATES_STORAGE_VERSION);
+    } catch {
+      // ignore
+    }
+    const answerKeys = normalizeStoredAnswerKeys(localStorage.getItem(answerKeysKey));
+    return {
+      sessions: loadedSessions,
+      activeSessionId: resolvedActive,
+      templates,
+      answerKeys,
+      records: loadedRecords,
+      migratedRecordIds: []
+    };
+  }
+
+  // First sign-in on this browser after upgrading to per-Gmail isolation:
+  // Safely check whether unscoped legacy localStorage data belongs to THIS signed-in account.
+  const legacySessionsRaw = localStorage.getItem('omr_sessions');
+  const legacyRecordsRaw = localStorage.getItem('omr_records');
+  if (legacySessionsRaw !== null || legacyRecordsRaw !== null) {
+    let legacySessions: ExamSession[] = [];
+    let legacyRecords: GradedRecord[] = [];
+    try {
+      legacySessions = legacySessionsRaw ? normalizeStoredSessions(JSON.parse(legacySessionsRaw)) : [];
+    } catch {
+      legacySessions = [];
+    }
+    try {
+      legacyRecords = legacyRecordsRaw ? JSON.parse(legacyRecordsRaw) : [];
+    } catch {
+      legacyRecords = [];
+    }
+
+    const defaultIds = new Set(DEFAULT_SESSIONS.map(s => s.id));
+    const hasCustomLegacySessions = legacySessions.some(s => !defaultIds.has(s.id));
+    const hasRealLegacyData = legacyRecords.length > 0 || hasCustomLegacySessions;
+
+    if (!hasRealLegacyData) {
+      // Only untouched default demo sessions existed -> discard legacy globals and give clean empty workspace
+      try {
+        localStorage.removeItem('omr_sessions');
+        localStorage.removeItem('omr_records');
+        localStorage.removeItem('omr_templates');
+        localStorage.removeItem('omr_templates_version');
+        localStorage.removeItem('omr_answer_keys');
+      } catch {
+        // ignore
+      }
+    } else {
+      // Verify ownership via per-UID synced session signature maps so Account B never inherits Account A's local data
+      const legacySessionIds = new Set<string>([
+        ...legacySessions.map(s => s.id),
+        ...legacyRecords.map(r => r.sessionId).filter(Boolean)
+      ]);
+      let matchesCurrentUid = false;
+      let matchesOtherUid = false;
+
+      try {
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (!k || !k.startsWith('omr_synced_sessions_')) continue;
+          const sigUid = k.slice('omr_synced_sessions_'.length);
+          const rawMap = localStorage.getItem(k);
+          if (!rawMap) continue;
+          const parsedMap = JSON.parse(rawMap) as Record<string, string>;
+          const overlap = Object.keys(parsedMap).some(sid => legacySessionIds.has(sid));
+          if (overlap) {
+            if (uid && sigUid === uid) {
+              matchesCurrentUid = true;
+            } else {
+              matchesOtherUid = true;
+            }
+          }
+        }
+      } catch {
+        // ignore parse issues
+      }
+
+      const canClaimLegacy = matchesCurrentUid || !matchesOtherUid;
+      if (canClaimLegacy) {
+        const templates = normalizeStoredTemplates(
+          localStorage.getItem('omr_templates'),
+          localStorage.getItem('omr_templates_version')
+        );
+        const answerKeys = normalizeStoredAnswerKeys(localStorage.getItem('omr_answer_keys'));
+        const resolvedActive =
+          legacySessions.find(s => !s.isArchived)?.id || legacySessions[0]?.id || '';
+        try {
+          localStorage.setItem(sessionsKey, JSON.stringify(legacySessions));
+          localStorage.setItem(recordsKey, JSON.stringify(legacyRecords));
+          localStorage.setItem(templatesKey, JSON.stringify(templates));
+          localStorage.setItem(templatesVerKey, TEMPLATES_STORAGE_VERSION);
+          localStorage.setItem(answerKeysKey, JSON.stringify(answerKeys));
+          localStorage.setItem(activeSessKey, resolvedActive);
+          localStorage.removeItem('omr_sessions');
+          localStorage.removeItem('omr_records');
+          localStorage.removeItem('omr_templates');
+          localStorage.removeItem('omr_templates_version');
+          localStorage.removeItem('omr_answer_keys');
+        } catch {
+          // ignore quota errors
+        }
+        return {
+          sessions: legacySessions,
+          activeSessionId: resolvedActive,
+          templates,
+          answerKeys,
+          records: legacyRecords,
+          migratedRecordIds: legacyRecords.map(r => r.id).filter(Boolean)
+        };
+      }
+    }
+  }
+
+  // Brand-new local workspace for this Gmail (Cloud Firestore auto-restore will populate their own sessions/records if any)
+  return {
+    sessions: [],
+    activeSessionId: '',
+    templates: DEFAULT_TEMPLATES,
+    answerKeys: JSON.parse(JSON.stringify(DEFAULT_ANSWER_KEYS)),
+    records: [],
+    migratedRecordIds: []
+  };
+}
+
 export default function App() {
   const [language, setLanguage] = useState<Language>('vi');
   const [soundEnabled, setSoundEnabled] = useState(true);
@@ -213,129 +504,18 @@ export default function App() {
     };
   }, [user?.uid, isOnline]);
 
-  const [sessions, setSessions] = useState<ExamSession[]>(() => {
-    try {
-      const saved = localStorage.getItem('omr_sessions');
-      if (saved !== null) {
-        const parsed: ExamSession[] = JSON.parse(saved);
-        return parsed.map(s => {
-          const normalizedClasses = mergeClassLists(
-            s.classes,
-            parseClassListInput(s.className || '')
-          );
-          const resolvedTemplateId = REMOVED_PRESET_IDS.has(s.templateId)
-            ? 'tmpl_htm_12_2_1_1'
-            : s.templateId;
-          const baseKeys: Record<string, AnswerKeyData> =
-            s.answerKeys && Object.keys(s.answerKeys).length > 0
-              ? s.answerKeys
-              : JSON.parse(JSON.stringify(DEFAULT_ANSWER_KEYS));
-          const keysByTemplate = {
-            ...(s.answerKeysByTemplate || {}),
-            [resolvedTemplateId]:
-              s.answerKeysByTemplate?.[resolvedTemplateId] || baseKeys
-          };
-          const configuredFlag = s.answerKeyConfigured !== false;
-          const configuredByTemplate = {
-            ...(s.answerKeyConfiguredByTemplate || {}),
-            [resolvedTemplateId]:
-              s.answerKeyConfiguredByTemplate?.[resolvedTemplateId] ?? configuredFlag
-          };
-          return {
-            ...s,
-            classes: normalizedClasses,
-            className: normalizedClasses.length === 1 ? normalizedClasses[0] : '',
-            templateId: resolvedTemplateId,
-            answerKeys: keysByTemplate[resolvedTemplateId],
-            answerKeyConfigured: configuredByTemplate[resolvedTemplateId],
-            answerKeysByTemplate: keysByTemplate,
-            answerKeyConfiguredByTemplate: configuredByTemplate,
-            scoringByTemplate: s.scoringByTemplate || undefined,
-            academicYear: s.academicYear || '2026 - 2027',
-            semester: s.semester || 'HK1',
-            isArchived: Boolean(s.isArchived)
-          };
-        });
-      }
-      return DEFAULT_SESSIONS;
-    } catch {
-      return DEFAULT_SESSIONS;
-    }
-  });
+  const activeAccountKey = getAccountStorageKey(user);
+  const [loadedAccountKey, setLoadedAccountKey] = useState<string>('guest');
 
-  const [activeSessionId, setActiveSessionId] = useState<string>(() => {
-    const firstActive = sessions.find(s => !s.isArchived);
-    return firstActive?.id || sessions[0]?.id || '';
-  });
-
-  const [templates, setTemplates] = useState<ExamTemplate[]>(() => {
-    const presetIds = new Set(DEFAULT_TEMPLATES.map(d => d.id));
-    try {
-      const ver = localStorage.getItem('omr_templates_version');
-      const saved = localStorage.getItem('omr_templates');
-      if (ver !== TEMPLATES_STORAGE_VERSION) {
-        localStorage.setItem('omr_templates_version', TEMPLATES_STORAGE_VERSION);
-        if (saved) {
-          const parsed: ExamTemplate[] = JSON.parse(saved);
-          const refreshedDefaults = DEFAULT_TEMPLATES.map(def => {
-            const existing = parsed.find(t => t.id === def.id);
-            return existing?.cameraSensitivity
-              ? { ...def, cameraSensitivity: existing.cameraSensitivity }
-              : def;
-          });
-          const customOnes = parsed.filter(
-            t =>
-              !t.isPreset &&
-              !REMOVED_PRESET_IDS.has(t.id) &&
-              !presetIds.has(t.id)
-          );
-          return [...refreshedDefaults, ...customOnes];
-        }
-        return DEFAULT_TEMPLATES;
-      }
-      if (saved) {
-        const parsed: ExamTemplate[] = JSON.parse(saved);
-        const filtered = parsed.filter(t => !REMOVED_PRESET_IDS.has(t.id));
-        const missingPreset = DEFAULT_TEMPLATES.some(def => !filtered.some(t => t.id === def.id));
-        if (missingPreset) {
-          const customOnes = filtered.filter(t => !presetIds.has(t.id));
-          return [...DEFAULT_TEMPLATES, ...customOnes];
-        }
-        return filtered;
-      }
-      return DEFAULT_TEMPLATES;
-    } catch {
-      return DEFAULT_TEMPLATES;
-    }
-  });
-
-  const [answerKeys, setAnswerKeys] = useState<Record<string, AnswerKeyData>>(() => {
-    try {
-      const saved = localStorage.getItem('omr_answer_keys');
-      if (!saved) return DEFAULT_ANSWER_KEYS;
-      const parsed: Record<string, AnswerKeyData> = JSON.parse(saved);
-      const validOpts = new Set(['A', 'B', 'C', 'D']);
-      const oldDefaults = new Set(['RAM', 'ROM', 'CPU', 'LAN']);
-      Object.keys(parsed).forEach(code => {
-        const curP4 = parsed[code]?.p4;
-        if (curP4 && oldDefaults.has((curP4[1] || '').trim()) && !validOpts.has((curP4[1] || '').trim())) {
-          parsed[code].p4 = DEFAULT_ANSWER_KEYS[code]?.p4 || { 1: 'A', 2: 'B', 3: 'C', 4: 'D' };
-        }
-      });
-      return parsed;
-    } catch {
-      return DEFAULT_ANSWER_KEYS;
-    }
-  });
-
-  const [records, setRecords] = useState<GradedRecord[]>(() => {
-    try {
-      const saved = localStorage.getItem('omr_records');
-      return saved ? JSON.parse(saved) : [];
-    } catch {
-      return [];
-    }
-  });
+  const [sessions, setSessions] = useState<ExamSession[]>(() =>
+    JSON.parse(JSON.stringify(DEFAULT_SESSIONS))
+  );
+  const [activeSessionId, setActiveSessionId] = useState<string>(() => DEFAULT_SESSIONS[0]?.id || '');
+  const [templates, setTemplates] = useState<ExamTemplate[]>(() => DEFAULT_TEMPLATES);
+  const [answerKeys, setAnswerKeys] = useState<Record<string, AnswerKeyData>>(() =>
+    JSON.parse(JSON.stringify(DEFAULT_ANSWER_KEYS))
+  );
+  const [records, setRecords] = useState<GradedRecord[]>([]);
 
   const [filterAcademicYear, setFilterAcademicYear] = useState<string>('ALL');
   const [filterSessionId, setFilterSessionId] = useState<string>('ALL');
@@ -349,6 +529,56 @@ export default function App() {
   const [regradingRecord, setRegradingRecord] = useState<GradedRecord | null>(null);
   const [modalRecordOrderIds, setModalRecordOrderIds] = useState<string[]>([]);
   const [retakeTargetRecord, setRetakeTargetRecord] = useState<GradedRecord | null>(null);
+
+  // Switch local workspace cleanly whenever the signed-in Gmail changes (prevents any cross-account bleed on shared devices)
+  useEffect(() => {
+    let cancelled = false;
+
+    // Cancel any in-flight work from the previous account
+    bgRestoreRunIdRef.current++;
+    setBgRestoreProgress(null);
+    inFlightHydrationsRef.current.clear();
+    clearSyncFolderCache();
+
+    // Close modals and reset filters so nothing from the previous account remains on screen
+    setIsNewSessionModalOpen(false);
+    setIsArchiveModalOpen(false);
+    setSelectedScorecardRecord(null);
+    setProofModalRecord(null);
+    setRegradingRecord(null);
+    setModalRecordOrderIds([]);
+    setRetakeTargetRecord(null);
+    setFilterAcademicYear('ALL');
+    setFilterSessionId('ALL');
+    setFilterClassName('ALL');
+    setLocalImageIds(new Set());
+
+    // Switch IndexedDB proof image namespace before reading or hydrating images
+    setActiveImageStoreNamespace(activeAccountKey);
+
+    const workspace = loadAccountWorkspace(activeAccountKey, user?.uid);
+    setSessions(workspace.sessions);
+    setActiveSessionId(workspace.activeSessionId);
+    setTemplates(workspace.templates);
+    setAnswerKeys(workspace.answerKeys);
+    setRecords(workspace.records);
+    setLoadedAccountKey(activeAccountKey);
+
+    void (async () => {
+      if (workspace.migratedRecordIds.length > 0 && activeAccountKey !== 'guest') {
+        await migrateLegacyImagesToNamespace(activeAccountKey, workspace.migratedRecordIds);
+      }
+      if (cancelled) return;
+      const ids = await getAllStoredProofImageIds().catch(() => new Set<string>());
+      if (!cancelled) {
+        setLocalImageIds(ids);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeAccountKey, user?.uid]);
 
   // Auth access check (whitelist, lock, expiration) — only real signed-in Google accounts can grade
   const activeEmail = user?.email || '';
@@ -425,34 +655,39 @@ export default function App() {
     };
   }, []);
 
-  // Save changes to localStorage
+  // Save changes strictly to the currently loaded signed-in Gmail's localStorage namespace
   useEffect(() => {
+    if (loadedAccountKey !== activeAccountKey || activeAccountKey === 'guest') return;
     try {
-      localStorage.setItem('omr_sessions', JSON.stringify(sessions));
+      localStorage.setItem(getScopedStorageKey(activeAccountKey, 'sessions'), JSON.stringify(sessions));
     } catch (e) { console.warn(e); }
-  }, [sessions]);
+  }, [sessions, activeAccountKey, loadedAccountKey]);
 
   useEffect(() => {
+    if (loadedAccountKey !== activeAccountKey || activeAccountKey === 'guest') return;
     try {
-      localStorage.setItem('omr_templates', JSON.stringify(templates));
+      localStorage.setItem(getScopedStorageKey(activeAccountKey, 'active_session_id'), activeSessionId || '');
     } catch (e) { console.warn(e); }
-  }, [templates]);
+  }, [activeSessionId, activeAccountKey, loadedAccountKey]);
 
   useEffect(() => {
+    if (loadedAccountKey !== activeAccountKey || activeAccountKey === 'guest') return;
     try {
-      localStorage.setItem('omr_answer_keys', JSON.stringify(answerKeys));
+      localStorage.setItem(getScopedStorageKey(activeAccountKey, 'templates'), JSON.stringify(templates));
+      localStorage.setItem(getScopedStorageKey(activeAccountKey, 'templates_version'), TEMPLATES_STORAGE_VERSION);
     } catch (e) { console.warn(e); }
-  }, [answerKeys]);
+  }, [templates, activeAccountKey, loadedAccountKey]);
 
-  // Index locally stored proof images on mount
   useEffect(() => {
-    getAllStoredProofImageIds()
-      .then(ids => setLocalImageIds(ids))
-      .catch(() => {});
-  }, []);
+    if (loadedAccountKey !== activeAccountKey || activeAccountKey === 'guest') return;
+    try {
+      localStorage.setItem(getScopedStorageKey(activeAccountKey, 'answer_keys'), JSON.stringify(answerKeys));
+    } catch (e) { console.warn(e); }
+  }, [answerKeys, activeAccountKey, loadedAccountKey]);
 
-  // Save changes to localStorage & persist sheet images asynchronously to IndexedDB
+  // Save changes strictly to the signed-in Gmail's localStorage & IndexedDB namespace
   useEffect(() => {
+    if (loadedAccountKey !== activeAccountKey || activeAccountKey === 'guest') return;
     try {
       const newlySavedIds: string[] = [];
       records.forEach(r => {
@@ -476,11 +711,11 @@ export default function App() {
         const { annotatedImgData, ...rest } = r;
         return rest as GradedRecord;
       });
-      localStorage.setItem('omr_records', JSON.stringify(lightweight));
+      localStorage.setItem(getScopedStorageKey(activeAccountKey, 'records'), JSON.stringify(lightweight));
     } catch (e) {
       console.warn('LocalStorage save error:', e);
     }
-  }, [records]);
+  }, [records, activeAccountKey, loadedAccountKey]);
 
   // Current active session, template (with session-level scoring applied) & session-scoped answer keys
   const activeSession: ExamSession | undefined = sessions.find(s => s.id === activeSessionId) || sessions[0];
@@ -694,55 +929,22 @@ export default function App() {
     setSelectedScorecardRecord(target);
   };
 
-  // Record actions (upsert by id so editing an auto-saved sheet updates in place)
+  // Record actions (upsert by id locally; synced to personal Google Drive on user sync)
   const handleSaveRecord = async (record: GradedRecord, syncFilterScope: boolean = true) => {
+    const localRecord: GradedRecord = { ...record, syncedToCloud: false };
     setRecords(prev => {
-      const existingIdx = prev.findIndex(r => r.id === record.id);
+      const existingIdx = prev.findIndex(r => r.id === localRecord.id);
       if (existingIdx !== -1) {
         const next = [...prev];
-        next[existingIdx] = record;
+        next[existingIdx] = localRecord;
         return next;
       }
-      return [...prev, record];
+      return [...prev, localRecord];
     });
 
     if (syncFilterScope) {
-      if (record.sessionId) setFilterSessionId(record.sessionId);
-      if (record.className) setFilterClassName(record.className);
-    }
-
-    // If online & authorized user is signed in, ensure parent session exists on Cloud first, then sync submission
-    if (user && canGrade && isOnline) {
-      try {
-        const targetSessId = record.sessionId || 'default_session';
-        const parentSession =
-          sessions.find(s => s.id === targetSessId) || {
-            id: targetSessId,
-            name: record.sessionName || 'Đợt chấm',
-            className: record.className || '',
-            classes: record.className ? [record.className] : [],
-            subject: activeSession?.subject || '',
-            templateId: activeTemplate.id,
-            defaultCode: record.examCode || '101',
-            createdAt: new Date().toLocaleDateString('vi-VN'),
-            academicYear: activeSession?.academicYear || '2026 - 2027',
-            semester: activeSession?.semester || 'HK1',
-            isArchived: false
-          };
-        const sigMap = readSyncedSessionSignatures(user.uid);
-        const parentSig = getSessionSyncSignature(parentSession);
-        if (sigMap[parentSession.id] !== parentSig) {
-          await syncSessionToCloud(parentSession);
-          sigMap[parentSession.id] = parentSig;
-          writeSyncedSessionSignatures(user.uid, sigMap);
-        }
-        await syncSubmissionToCloud(record);
-        setRecords(prev =>
-          prev.map(r => (r.id === record.id ? { ...r, syncedToCloud: true } : r))
-        );
-      } catch (e) {
-        console.warn('Sync record error:', e);
-      }
+      if (localRecord.sessionId) setFilterSessionId(localRecord.sessionId);
+      if (localRecord.className) setFilterClassName(localRecord.className);
     }
   };
 
@@ -763,29 +965,33 @@ export default function App() {
     setUserProfile(nextProfile);
   };
 
-  const handleDeleteRecord = async (id: string) => {
+  const handleDeleteRecord = async (id: string, skipConfirm = false): Promise<boolean> => {
     const target = records.find(r => r.id === id);
-    const confirmed = await appConfirm({
-      title: 'Xóa bài thi khỏi sổ điểm?',
-      message: 'Bài thi và điểm của học sinh này sẽ bị xóa khỏi Sổ Điểm.',
-      confirmLabel: 'Xóa bài thi',
-      cancelLabel: 'Hủy',
-      tone: 'danger'
-    });
-    if (confirmed) {
-      deleteProofImage(id);
-      setLocalImageIds(prev => {
-        if (!prev.has(id)) return prev;
-        const next = new Set(prev);
-        next.delete(id);
-        return next;
+    if (!skipConfirm) {
+      const confirmed = await appConfirm({
+        title: 'Xóa bài thi khỏi sổ điểm?',
+        message: 'Bài thi và điểm của học sinh này sẽ bị xóa khỏi Sổ Điểm.',
+        confirmLabel: 'Xóa bài thi',
+        cancelLabel: 'Hủy',
+        tone: 'danger'
       });
-      setRecords(prev => prev.filter(r => r.id !== id));
-      if (user && canGrade && isOnline && target) {
-        deleteSubmissionFromCloud(target.sessionId, id).catch(console.warn);
-      }
+      if (!confirmed) return false;
+    }
+    deleteProofImage(id);
+    setLocalImageIds(prev => {
+      if (!prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.delete(id);
+      return next;
+    });
+    setRecords(prev => prev.filter(r => r.id !== id));
+    if (activeAccountKey !== 'guest' && target) {
+      appendDrivePendingDeletes(activeAccountKey, 'records', [id]);
+    }
+    if (!skipConfirm) {
       appToast('Đã xóa bài thi khỏi sổ điểm.', 'info');
     }
+    return true;
   };
 
   const handleClearHistory = async () => {
@@ -797,8 +1003,12 @@ export default function App() {
     clearAllProofImages();
     setLocalImageIds(new Set());
     setRecords([]);
-    if (user && canGrade && isOnline && prevRecords.length > 0) {
-      clearSubmissionsFromCloud(prevRecords).catch(console.warn);
+    if (activeAccountKey !== 'guest' && prevRecords.length > 0) {
+      appendDrivePendingDeletes(
+        activeAccountKey,
+        'records',
+        prevRecords.map(r => r.id).filter(Boolean)
+      );
     }
     appToast('Đã dọn sạch toàn bộ bài thi trong Sổ Điểm.', 'info');
   };
@@ -857,10 +1067,6 @@ export default function App() {
     if (sessionId === activeSessionId) {
       setAnswerKeys(snapshotUpdate ? snapshotUpdate.uniformKeys : updatedKeys);
     }
-
-    if (snapshotUpdate && user && canGrade && isOnline) {
-      syncSessionToCloud(snapshotUpdate.next).catch(console.warn);
-    }
   };
 
   // Update per-question scoring ONCE for a session's template and apply uniformly to ALL exam codes of that session
@@ -903,10 +1109,6 @@ export default function App() {
 
     if (snapshotUpdate && sessionId === activeSessionId && currentTarget?.templateId === templateId) {
       setAnswerKeys(snapshotUpdate.uniformMap);
-    }
-
-    if (snapshotUpdate && user && canGrade && isOnline) {
-      syncSessionToCloud(snapshotUpdate.next).catch(console.warn);
     }
   };
 
@@ -986,10 +1188,6 @@ export default function App() {
       setAnswerKeys(snapshotUpdate.nextKeys);
     }
 
-    if (snapshotUpdate && user && canGrade && isOnline) {
-      syncSessionToCloud(snapshotUpdate.next).catch(console.warn);
-    }
-
     if (chosenTemplate) {
       appToast(
         `Đã gắn mẫu "${chosenTemplate.name}" cho đợt chấm và tải bộ đáp án riêng của mẫu này.`,
@@ -1048,10 +1246,6 @@ export default function App() {
 
     if (openAnswerKeysAfter) {
       setCurrentTab('answerKeys');
-    }
-
-    if (user && canGrade && isOnline) {
-      syncSessionToCloud(newSess).catch(console.warn);
     }
   };
 
@@ -1143,10 +1337,6 @@ export default function App() {
       }
     }
 
-    if (snapshot?.next && user && canGrade && isOnline) {
-      syncSessionToCloud(snapshot.next).catch(console.warn);
-    }
-
     if (snapshot?.switchedTemplate && chosenTemplate) {
       appToast(
         `Đã đổi mẫu phiếu đợt chấm sang "${chosenTemplate.name}" và tải bộ đáp án tương ứng.`,
@@ -1161,23 +1351,17 @@ export default function App() {
     const cleanToAdd = mergeClassLists(classesToAdd);
     if (cleanToAdd.length === 0) return;
 
-    let updatedTarget: ExamSession | null = null;
     setSessions(prev =>
       prev.map(s => {
         if (s.id !== sessionId) return s;
         const merged = mergeClassLists(s.classes, parseClassListInput(s.className || ''), cleanToAdd);
-        updatedTarget = {
+        return {
           ...s,
           classes: merged,
           className: merged.length === 1 ? merged[0] : ''
         };
-        return updatedTarget;
       })
     );
-
-    if (updatedTarget && user && canGrade && isOnline) {
-      syncSessionToCloud(updatedTarget).catch(console.warn);
-    }
   };
 
   // Toggle Archive / Hide status for an individual session (keeps its records in Sổ Điểm)
@@ -1196,11 +1380,6 @@ export default function App() {
       if (nextActive) {
         setActiveSessionId(nextActive.id);
       }
-    }
-
-    const updatedTarget = updatedSessions.find(s => s.id === sessionId);
-    if (updatedTarget && user && canGrade && isOnline) {
-      syncSessionToCloud(updatedTarget).catch(console.warn);
     }
   };
 
@@ -1251,8 +1430,15 @@ export default function App() {
       }
     }
 
-    if (user && canGrade && isOnline) {
-      deleteSessionFromCloud(sessionId).catch(console.warn);
+    if (activeAccountKey !== 'guest') {
+      appendDrivePendingDeletes(activeAccountKey, 'sessions', [sessionId]);
+      if (user && canGrade && isOnline) {
+        trashSessionDataOnDrive(sessionId, false)
+          .then(trashed => {
+            if (trashed) removeDrivePendingDeletes(activeAccountKey, 'sessions', [sessionId]);
+          })
+          .catch(console.warn);
+      }
     }
   };
 
@@ -1261,6 +1447,8 @@ export default function App() {
     const ok = await verify2FaIfEnabled('Xóa toàn bộ các đợt chấm và bài thi');
     if (!ok) return false;
     const oldSessionIds = sessions.map(s => s.id);
+    clearAllProofImages();
+    setLocalImageIds(new Set());
     setSessions([]);
     setRecords([]);
     setActiveSessionId('');
@@ -1268,8 +1456,16 @@ export default function App() {
     setFilterSessionId('ALL');
     setFilterClassName('ALL');
 
-    if (user && canGrade && isOnline && oldSessionIds.length > 0) {
-      Promise.allSettled(oldSessionIds.map(id => deleteSessionFromCloud(id))).catch(console.warn);
+    if (activeAccountKey !== 'guest' && oldSessionIds.length > 0) {
+      appendDrivePendingDeletes(activeAccountKey, 'sessions', oldSessionIds);
+      if (user && canGrade && isOnline) {
+        Promise.allSettled(
+          oldSessionIds.map(async id => {
+            const trashed = await trashSessionDataOnDrive(id, false);
+            if (trashed) removeDrivePendingDeletes(activeAccountKey, 'sessions', [id]);
+          })
+        ).catch(console.warn);
+      }
     }
     return true;
   };
@@ -1572,8 +1768,25 @@ export default function App() {
     );
   };
 
-  const getSessionSyncSignature = (s: ExamSession): string => {
+  const getSessionBundleSyncSignature = (s: ExamSession, sessionRecords: GradedRecord[]): string => {
     try {
+      const compactRecords = sessionRecords
+        .map(r => ({
+          id: r.id,
+          sn: r.studentName,
+          sid: r.studentId,
+          cls: r.className,
+          ec: r.examCode,
+          ts: r.totalScore,
+          p1: r.scoreP1,
+          p2: r.scoreP2,
+          p3: r.scoreP3,
+          p4: r.scoreP4,
+          st: r.gradingStatus || 'ok',
+          df: r.driveFileId || '',
+          t: r.timestamp
+        }))
+        .sort((a, b) => a.id.localeCompare(b.id));
       return JSON.stringify({
         id: s.id,
         name: s.name,
@@ -1587,33 +1800,72 @@ export default function App() {
         isArchived: Boolean(s.isArchived),
         answerKeys: s.answerKeys,
         answerKeysByTemplate: s.answerKeysByTemplate,
-        scoringByTemplate: s.scoringByTemplate
+        scoringByTemplate: s.scoringByTemplate,
+        records: compactRecords
       });
     } catch {
-      return `${s.id}:${s.name}:${s.templateId}`;
+      return `${s.id}:${s.name}:${s.templateId}:${sessionRecords.length}`;
     }
   };
 
-  const readSyncedSessionSignatures = (uid: string): Record<string, string> => {
+  const readDriveSyncedSignatures = (accountKey: string): Record<string, string> => {
+    if (!accountKey || accountKey === 'guest') return {};
     try {
-      const raw = localStorage.getItem(`omr_synced_sessions_${uid}`);
+      const raw = localStorage.getItem(getScopedStorageKey(accountKey, 'drive_synced_sessions'));
       return raw ? (JSON.parse(raw) as Record<string, string>) : {};
     } catch {
       return {};
     }
   };
 
-  const writeSyncedSessionSignatures = (uid: string, map: Record<string, string>) => {
+  const writeDriveSyncedSignatures = (accountKey: string, map: Record<string, string>) => {
+    if (!accountKey || accountKey === 'guest') return;
     try {
-      localStorage.setItem(`omr_synced_sessions_${uid}`, JSON.stringify(map));
+      localStorage.setItem(getScopedStorageKey(accountKey, 'drive_synced_sessions'), JSON.stringify(map));
     } catch {
       // ignore quota
     }
   };
 
-  // Accurate pending sync count (scores unsynced OR local image not yet uploaded to Drive OMR_Data_Sync)
+  const readDrivePendingDeletes = (accountKey: string, kind: 'sessions' | 'records'): string[] => {
+    if (!accountKey || accountKey === 'guest') return [];
+    try {
+      const raw = localStorage.getItem(getScopedStorageKey(accountKey, `drive_deleted_${kind}`));
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+    } catch {
+      return [];
+    }
+  };
+
+  const appendDrivePendingDeletes = (accountKey: string, kind: 'sessions' | 'records', ids: string[]) => {
+    if (!accountKey || accountKey === 'guest' || ids.length === 0) return;
+    try {
+      const merged = Array.from(new Set([...readDrivePendingDeletes(accountKey, kind), ...ids])).slice(-2000);
+      localStorage.setItem(getScopedStorageKey(accountKey, `drive_deleted_${kind}`), JSON.stringify(merged));
+    } catch {
+      // ignore
+    }
+  };
+
+  const removeDrivePendingDeletes = (accountKey: string, kind: 'sessions' | 'records', ids: string[]) => {
+    if (!accountKey || accountKey === 'guest' || ids.length === 0) return;
+    try {
+      const drop = new Set(ids);
+      const next = readDrivePendingDeletes(accountKey, kind).filter(id => !drop.has(id));
+      localStorage.setItem(getScopedStorageKey(accountKey, `drive_deleted_${kind}`), JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+  };
+
+  // Accurate pending Drive sync count (records unsynced, local image not uploaded, or parent session not yet written to Drive JSON)
+  const driveSyncedSigSnapshot = readDriveSyncedSignatures(activeAccountKey);
   const pendingSyncCount = records.filter(
-    r => r.syncedToCloud !== true || (!r.driveFileId && (Boolean(r.annotatedImgData) || localImageIds.has(r.id)))
+    r =>
+      r.syncedToCloud !== true ||
+      (!r.driveFileId && (Boolean(r.annotatedImgData) || localImageIds.has(r.id))) ||
+      (activeAccountKey !== 'guest' && !driveSyncedSigSnapshot[r.sessionId || 'default_session'])
   ).length;
 
   // Non-blocking background worker downloading synced exam sheet images from Google Drive
@@ -1631,8 +1883,8 @@ export default function App() {
       message: `Đang tải ngầm ảnh bài thi từ Google Drive (0/${total})...`
     });
 
-    void (async () => {
-      const CONCURRENCY = 2;
+    (async () => {
+      const CONCURRENCY = 3;
       let cursor = 0;
 
       const worker = async () => {
@@ -1673,7 +1925,11 @@ export default function App() {
     })();
   };
 
-  // Optimized incremental sync: push changed sessions, compress & upload unsynced images to Google Drive (OMR_Data_Sync), then sync scores + driveFileId to Firestore
+  // 100% Personal Google Drive sync:
+  // 1. Compress & upload unsynced exam images into OMR_Data_Sync / <Session> / Lớp <Class>
+  // 2. Smart-merge & save each changed session's full metadata + answer keys + scores into OMR_Data_Sync / <Session> / session_data.json
+  // 3. Save custom templates into OMR_Data_Sync / omr_workspace_index.json
+  // Zero Cloud Firestore reads or writes for grading data!
   const handleSyncPendingToCloud = async (
     onProgress?: (info: CloudSyncProgressInfo) => void
   ): Promise<{
@@ -1688,203 +1944,247 @@ export default function App() {
       return null;
     }
 
-    const prevSigMap = readSyncedSessionSignatures(user.uid);
+    const acctKey = activeAccountKey;
+    const prevSigMap = readDriveSyncedSignatures(acctKey);
     const nextSigMap: Record<string, string> = { ...prevSigMap };
     const storedImageIds = await getAllStoredProofImageIds();
+    const pendingDeletedSessions = readDrivePendingDeletes(acctKey, 'sessions');
+    const pendingDeletedRecords = new Set(readDrivePendingDeletes(acctKey, 'records'));
 
-    const pendingRecords = records.filter(
-      r => r.syncedToCloud !== true || (!r.driveFileId && (Boolean(r.annotatedImgData) || storedImageIds.has(r.id)))
-    );
-    const pendingSessionMap = new Map<string, ExamSession>();
-    sessions.forEach(s => {
-      if (prevSigMap[s.id] !== getSessionSyncSignature(s)) {
-        pendingSessionMap.set(s.id, s);
-      }
-    });
-    // Ensure every pending record has its parent session created on Cloud (required by Master Gate rule)
-    pendingRecords.forEach(rec => {
+    // Group current records by sessionId and ensure synthetic parent sessions exist for orphan records
+    const sessionById = new Map<string, ExamSession>();
+    sessions.forEach(s => sessionById.set(s.id, s));
+
+    const recordsBySessionId = new Map<string, GradedRecord[]>();
+    records.forEach(rec => {
       const sid = rec.sessionId || 'default_session';
-      if (!prevSigMap[sid] && !pendingSessionMap.has(sid)) {
-        const existingSess = sessions.find(s => s.id === sid);
-        pendingSessionMap.set(
-          sid,
-          existingSess || {
-            id: sid,
-            name: rec.sessionName || 'Đợt chấm',
-            className: rec.className || '',
-            classes: rec.className ? [rec.className] : [],
-            subject: activeSession?.subject || '',
-            templateId: activeTemplate.id,
-            defaultCode: rec.examCode || '101',
-            createdAt: new Date().toLocaleDateString('vi-VN'),
-            academicYear: activeSession?.academicYear || '2026 - 2027',
-            semester: activeSession?.semester || 'HK1',
-            isArchived: false
-          }
-        );
+      if (!sessionById.has(sid)) {
+        sessionById.set(sid, {
+          id: sid,
+          name: rec.sessionName || 'Đợt chấm',
+          className: rec.className || '',
+          classes: rec.className ? [rec.className] : [],
+          subject: activeSession?.subject || '',
+          templateId: activeTemplate.id,
+          defaultCode: rec.examCode || '101',
+          createdAt: new Date().toLocaleDateString('vi-VN'),
+          academicYear: activeSession?.academicYear || '2026 - 2027',
+          semester: activeSession?.semester || 'HK1',
+          isArchived: false
+        });
+      }
+      const list = recordsBySessionId.get(sid) || [];
+      list.push(rec);
+      recordsBySessionId.set(sid, list);
+    });
+
+    const recordsNeedingDriveImage = records.filter(
+      r => !r.driveFileId && (Boolean(r.annotatedImgData) || storedImageIds.has(r.id))
+    );
+
+    const changedSessionIds = new Set<string>();
+    sessionById.forEach((sess, sid) => {
+      const sessRecs = recordsBySessionId.get(sid) || [];
+      const curSig = getSessionBundleSyncSignature(sess, sessRecs);
+      const hasUnsyncedRec = sessRecs.some(r => r.syncedToCloud !== true);
+      if (prevSigMap[sid] !== curSig || hasUnsyncedRec) {
+        changedSessionIds.add(sid);
       }
     });
-    const pendingSessions = Array.from(pendingSessionMap.values());
+    recordsNeedingDriveImage.forEach(r => {
+      changedSessionIds.add(r.sessionId || 'default_session');
+    });
 
-    if (pendingSessions.length === 0 && pendingRecords.length === 0) {
+    const customTemplates = templates.filter(t => !t.isPreset);
+    const customTmplSig = JSON.stringify(customTemplates);
+    const prevCustomTmplSig = prevSigMap.__custom_templates || '';
+    const customTemplatesChanged = customTemplates.length > 0 && customTmplSig !== prevCustomTmplSig;
+
+    if (
+      changedSessionIds.size === 0 &&
+      recordsNeedingDriveImage.length === 0 &&
+      pendingDeletedSessions.length === 0 &&
+      !customTemplatesChanged
+    ) {
       return { syncedSessions: 0, syncedRecords: 0, syncedImages: 0, alreadyUpToDate: true };
+    }
+
+    onProgress?.({
+      phase: 'sessions',
+      current: 0,
+      total: Math.max(1, recordsNeedingDriveImage.length + changedSessionIds.size),
+      message: 'Đang kết nối thư mục OMR_Data_Sync trên Google Drive...'
+    });
+
+    let syncFolderId: string;
+    try {
+      syncFolderId = await getOrCreateSyncFolder(true);
+    } catch (driveInitErr: any) {
+      console.warn('Drive sync folder/auth failed:', driveInitErr);
+      throw new Error(
+        driveInitErr?.message ||
+          'Chưa thể kết nối Google Drive cá nhân. Vui lòng cấp quyền Google Drive và thử lại.'
+      );
     }
 
     let syncedSessions = 0;
     let syncedRecords = 0;
     let syncedImages = 0;
-    let driveWarning: string | undefined;
     const syncedUpdatesMap = new Map<string, GradedRecord>();
+    const workingRecordsById = new Map<string, GradedRecord>(records.map(r => [r.id, r]));
 
     const flushSyncedUpdates = () => {
       if (syncedUpdatesMap.size === 0) return;
       const snapshot = new Map(syncedUpdatesMap);
-      setRecords(prev =>
-        prev.map(r => {
-          const upd = snapshot.get(r.id);
-          return upd
-            ? {
-                ...r,
-                ...(upd.driveFileId ? { driveFileId: upd.driveFileId } : {}),
-                syncedToCloud: true
-              }
-            : r;
-        })
-      );
+      setRecords(prev => {
+        const nextMap = new Map(prev.map(r => [r.id, r]));
+        snapshot.forEach((upd, id) => {
+          const cur = nextMap.get(id);
+          if (cur) {
+            nextMap.set(id, {
+              ...cur,
+              ...(upd.driveFileId ? { driveFileId: upd.driveFileId } : {}),
+              syncedToCloud: upd.syncedToCloud
+            });
+          } else {
+            nextMap.set(id, { ...upd });
+          }
+        });
+        return Array.from(nextMap.values());
+      });
     };
 
     try {
-      for (let i = 0; i < pendingSessions.length; i++) {
-        const s = pendingSessions[i];
-        onProgress?.({
-          phase: 'sessions',
-          current: i + 1,
-          total: pendingSessions.length,
-          message: `Đang đồng bộ đợt chấm (${i + 1}/${pendingSessions.length})...`
-        });
-        await syncSessionToCloud(s);
-        nextSigMap[s.id] = getSessionSyncSignature(s);
-        syncedSessions++;
-      }
-
-      const recordsNeedingDriveImage = pendingRecords.filter(
-        r => !r.driveFileId && (Boolean(r.annotatedImgData) || storedImageIds.has(r.id))
-      );
-      const recordsMetadataOnly = pendingRecords.filter(
-        r => r.driveFileId || (!r.annotatedImgData && !storedImageIds.has(r.id))
-      );
-
+      // 1. Compress & upload missing exam sheet images into OMR_Data_Sync / <Session> / Lớp <Class>
       if (recordsNeedingDriveImage.length > 0) {
-        let syncFolderId: string | null = null;
-        try {
+        for (let i = 0; i < recordsNeedingDriveImage.length; i++) {
+          const rec = recordsNeedingDriveImage[i];
           onProgress?.({
             phase: 'images',
-            current: 0,
+            current: i + 1,
             total: recordsNeedingDriveImage.length,
-            message: `Đang chuẩn bị thư mục OMR_Data_Sync trên Google Drive...`
+            message: `Đang đồng bộ ảnh ${i + 1}/${recordsNeedingDriveImage.length}...`
           });
-          syncFolderId = await getOrCreateSyncFolder(true);
-        } catch (driveInitErr: any) {
-          console.warn('Drive sync folder/auth skipped:', driveInitErr);
-          driveWarning =
-            driveInitErr?.message ||
-            'Chưa thể kết nối Google Drive để tải ảnh bài thi. Điểm số vẫn sẽ được đồng bộ lên Cloud Firestore.';
-          // Fall back to syncing all unsynced scores/records to Firestore without blocking
-          recordsNeedingDriveImage.forEach(r => {
-            if (r.syncedToCloud !== true) {
-              recordsMetadataOnly.push(r);
-            }
+
+          const rawImg = rec.annotatedImgData || (await getProofImage(rec.id));
+          if (!rawImg) continue;
+
+          const compressed = await compressExamImage(rawImg, {
+            maxWidth: 1100,
+            quality: 0.65,
+            maxBytes: 120 * 1024
           });
-        }
+          const recSessionObj = sessionById.get(rec.sessionId || 'default_session');
+          const resolvedSessionName = recSessionObj?.name || rec.sessionName || 'Đợt chấm';
+          const resolvedClassName = rec.className || 'Chưa phân lớp';
+          const targetFolderId = await getOrCreateSessionClassSyncFolder(
+            syncFolderId,
+            resolvedSessionName,
+            resolvedClassName,
+            true
+          );
+          const nextDriveFileId = await uploadExamImageToSyncDrive(rec, compressed.blob, targetFolderId, {
+            sessionName: resolvedSessionName,
+            className: resolvedClassName
+          });
+          syncedImages++;
 
-        if (syncFolderId) {
-          for (let i = 0; i < recordsNeedingDriveImage.length; i++) {
-            const rec = recordsNeedingDriveImage[i];
-            onProgress?.({
-              phase: 'images',
-              current: i + 1,
-              total: recordsNeedingDriveImage.length,
-              message: `Đang đồng bộ ảnh ${i + 1}/${recordsNeedingDriveImage.length}...`
-            });
+          const updatedRec: GradedRecord = {
+            ...rec,
+            driveFileId: nextDriveFileId,
+            syncedToCloud: false // becomes true once parent session_data.json finishes writing
+          };
+          workingRecordsById.set(rec.id, updatedRec);
+          syncedUpdatesMap.set(rec.id, updatedRec);
 
-            const rawImg = rec.annotatedImgData || (await getProofImage(rec.id));
-            let nextDriveFileId = rec.driveFileId;
-            if (rawImg) {
-              try {
-                const compressed = await compressExamImage(rawImg, {
-                  maxWidth: 1100,
-                  quality: 0.65,
-                  maxBytes: 120 * 1024
-                });
-                nextDriveFileId = await uploadExamImageToSyncDrive(rec, compressed.blob, syncFolderId);
-                syncedImages++;
-              } catch (driveUploadErr: any) {
-                console.warn('Drive image upload interrupted:', driveUploadErr);
-                if (
-                  driveUploadErr instanceof DriveSyncAuthError ||
-                  driveUploadErr instanceof DriveAuthError
-                ) {
-                  driveWarning = driveUploadErr.message;
-                  // Sync remaining unsynced records' metadata/scores to Firestore so nothing is lost
-                  for (let j = i; j < recordsNeedingDriveImage.length; j++) {
-                    if (recordsNeedingDriveImage[j].syncedToCloud !== true) {
-                      recordsMetadataOnly.push(recordsNeedingDriveImage[j]);
-                    }
-                  }
-                  break;
-                }
-                throw driveUploadErr;
-              }
-            }
-
-            const updatedRec: GradedRecord = {
-              ...rec,
-              ...(nextDriveFileId ? { driveFileId: nextDriveFileId } : {}),
-              syncedToCloud: true
-            };
-            await syncSubmissionToCloud(updatedRec);
-            syncedUpdatesMap.set(rec.id, updatedRec);
-            syncedRecords++;
-
-            if ((i + 1) % 15 === 0) {
-              flushSyncedUpdates();
-            }
+          if ((i + 1) % 15 === 0) {
+            flushSyncedUpdates();
           }
         }
       }
 
-      for (let i = 0; i < recordsMetadataOnly.length; i++) {
-        const rec = recordsMetadataOnly[i];
+      // 2. Write each changed session's full metadata + answer keys + scores into session_data.json on Drive
+      const changedList = Array.from(changedSessionIds)
+        .map(sid => sessionById.get(sid))
+        .filter((s): s is ExamSession => Boolean(s));
+
+      for (let i = 0; i < changedList.length; i++) {
+        const sess = changedList[i];
         onProgress?.({
-          phase: 'records',
+          phase: 'sessions',
           current: i + 1,
-          total: recordsMetadataOnly.length,
-          message: `Đang đồng bộ điểm bài thi (${i + 1}/${recordsMetadataOnly.length})...`
+          total: changedList.length,
+          message: `Đang lưu dữ liệu đợt "${sess.name}" lên Google Drive (${i + 1}/${changedList.length})...`
         });
-        await syncSubmissionToCloud(rec);
-        syncedUpdatesMap.set(rec.id, { ...rec, syncedToCloud: true });
-        syncedRecords++;
+
+        const sessRecs = Array.from(workingRecordsById.values()).filter(
+          r => (r.sessionId || 'default_session') === sess.id
+        );
+        const { mergedRecords } = await syncSessionDataJsonToDrive(
+          syncFolderId,
+          sess,
+          sessRecs,
+          pendingDeletedRecords,
+          true
+        );
+
+        mergedRecords.forEach(mr => {
+          const localCur = workingRecordsById.get(mr.id);
+          const finalRec: GradedRecord = {
+            ...mr,
+            annotatedImgData: localCur?.annotatedImgData,
+            driveFileId: localCur?.driveFileId || mr.driveFileId,
+            syncedToCloud: true
+          };
+          workingRecordsById.set(mr.id, finalRec);
+          syncedUpdatesMap.set(mr.id, finalRec);
+        });
+
+        syncedRecords += mergedRecords.length;
+        nextSigMap[sess.id] = getSessionBundleSyncSignature(sess, mergedRecords);
+        syncedSessions++;
+      }
+
+      // 3. Sync custom templates index if needed
+      if (customTemplatesChanged) {
+        await syncWorkspaceIndexToDrive(syncFolderId, customTemplates, true);
+        nextSigMap.__custom_templates = customTmplSig;
+      }
+
+      // 4. Trash any sessions explicitly deleted locally while offline
+      if (pendingDeletedSessions.length > 0) {
+        const trashedIds: string[] = [];
+        for (const sid of pendingDeletedSessions) {
+          if (sessionById.has(sid)) {
+            trashedIds.push(sid);
+            continue;
+          }
+          await trashSessionDataOnDrive(sid, true);
+          delete nextSigMap[sid];
+          trashedIds.push(sid);
+        }
+        removeDrivePendingDeletes(acctKey, 'sessions', trashedIds);
+      }
+
+      if (pendingDeletedRecords.size > 0) {
+        removeDrivePendingDeletes(acctKey, 'records', Array.from(pendingDeletedRecords));
       }
     } catch (err) {
       if (syncedSessions > 0) {
-        writeSyncedSessionSignatures(user.uid, nextSigMap);
+        writeDriveSyncedSignatures(acctKey, nextSigMap);
       }
       flushSyncedUpdates();
-      if (isQuotaExceededError(err)) {
-        throw new Error(
-          'Hạn mức miễn phí trong ngày của Cloud Firestore đã đạt giới hạn (sẽ tự đặt lại vào ngày mai). Dữ liệu vẫn được lưu an toàn trên máy — thầy/cô có thể dùng Xuất .JSON / Tải .ZIP.'
-        );
-      }
       throw err;
     }
 
-    writeSyncedSessionSignatures(user.uid, nextSigMap);
+    writeDriveSyncedSignatures(acctKey, nextSigMap);
     flushSyncedUpdates();
 
-    return { syncedSessions, syncedRecords, syncedImages, alreadyUpToDate: false, driveWarning };
+    return { syncedSessions, syncedRecords, syncedImages, alreadyUpToDate: false };
   };
 
-  // Restore signed-in teacher's own sessions & graded records from Cloud Firestore, then queue missing Drive images in background
+  // Restore 100% of signed-in teacher's sessions, custom templates, scores, and exam images from personal Google Drive (OMR_Data_Sync).
+  // Falls back once (read-only) to legacy Cloud Firestore if Drive has no session_data.json yet so existing users seamlessly migrate.
   const handleRestoreFromCloud = async (
     onProgress?: (info: CloudSyncProgressInfo) => void,
     options?: { interactiveDrive?: boolean }
@@ -1896,32 +2196,72 @@ export default function App() {
     totalCloudRecords: number;
     queuedDriveImages: number;
     driveWarning?: string;
+    migratedFromLegacyFirestore?: boolean;
   } | null> => {
     if (!user || !canGrade) {
       handleRequireGradingAuth();
       return null;
     }
 
+    const requestUid = user.uid;
+    const acctKey = activeAccountKey;
+    const interactive = Boolean(options?.interactiveDrive);
+
     onProgress?.({
       phase: 'restore_db',
       current: 0,
       total: 1,
-      message: 'Đang tải đợt chấm & bảng điểm từ Cloud Firestore...'
+      message: 'Đang kiểm tra dữ liệu trong Google Drive (OMR_Data_Sync)...'
     });
-    let cloudData: { sessions: ExamSession[]; records: GradedRecord[] };
-    try {
-      cloudData = await fetchAllUserDataFromCloud();
-    } catch (err) {
-      if (isQuotaExceededError(err)) {
-        throw new Error(
-          'Hạn mức đọc miễn phí trong ngày của Cloud Firestore đã đạt giới hạn (sẽ tự đặt lại vào ngày mai).'
-        );
-      }
-      throw err;
+
+    const driveData = await fetchAllGradingDataFromDrive(interactive, info => {
+      onProgress?.({
+        phase: 'restore_db',
+        current: info.current,
+        total: info.total,
+        message: info.message
+      });
+    });
+
+    // Silent auto-restore with no active Drive token yet -> skip quietly without interrupting the user
+    if (!driveData) {
+      return null;
     }
 
-    const { sessions: cloudSessions, records: cloudRecords } = cloudData;
-    if (cloudSessions.length === 0 && cloudRecords.length === 0) {
+    // Discard stale response if the user signed out or switched Gmail mid-request
+    if (auth.currentUser?.uid !== requestUid) {
+      return null;
+    }
+
+    let sourceSessions = driveData.sessions;
+    let sourceRecords = driveData.records;
+    const sourceCustomTemplates = driveData.customTemplates;
+    let migratedFromLegacyFirestore = false;
+
+    // 1-time seamless read-only rescue for teachers who previously synced to Cloud Firestore before switching to 100% Google Drive
+    if (!driveData.hasDriveData) {
+      try {
+        onProgress?.({
+          phase: 'restore_db',
+          current: 0,
+          total: 1,
+          message: 'Chưa có dữ liệu trên Drive — đang kiểm tra dữ liệu cũ để di chuyển sang Drive...'
+        });
+        const legacyData = await fetchAllUserDataFromCloud();
+        if (auth.currentUser?.uid !== requestUid) {
+          return null;
+        }
+        if (legacyData.sessions.length > 0 || legacyData.records.length > 0) {
+          sourceSessions = legacyData.sessions;
+          sourceRecords = legacyData.records;
+          migratedFromLegacyFirestore = true;
+        }
+      } catch (legacyErr) {
+        console.warn('Legacy Firestore fallback note:', legacyErr);
+      }
+    }
+
+    if (sourceSessions.length === 0 && sourceRecords.length === 0 && sourceCustomTemplates.length === 0) {
       return {
         restoredSessions: 0,
         restoredRecords: 0,
@@ -1932,7 +2272,20 @@ export default function App() {
       };
     }
 
-    const normalizedCloudSessions: ExamSession[] = cloudSessions.map(s => {
+    // Merge custom templates from Drive (if any) while preserving all built-in presets
+    if (sourceCustomTemplates.length > 0) {
+      setTemplates(prev => {
+        const byId = new Map(prev.map(t => [t.id, t]));
+        sourceCustomTemplates.forEach(ct => {
+          if (ct?.id && !byId.has(ct.id)) {
+            byId.set(ct.id, ct);
+          }
+        });
+        return Array.from(byId.values());
+      });
+    }
+
+    const normalizedCloudSessions: ExamSession[] = sourceSessions.map(s => {
       const normalizedClasses = mergeClassLists(
         s.classes,
         parseClassListInput(s.className || '')
@@ -1985,23 +2338,28 @@ export default function App() {
       if (!activeSessionId && normalizedCloudSessions[0]?.id) {
         setActiveSessionId(normalizedCloudSessions[0].id);
       }
-      const sigMap = readSyncedSessionSignatures(user.uid);
-      normalizedCloudSessions.forEach(cs => {
-        sigMap[cs.id] = getSessionSyncSignature(cs);
-      });
-      writeSyncedSessionSignatures(user.uid, sigMap);
+
+      // Only record Drive sync signatures when data actually came from Google Drive (leave legacy Firestore data ready to sync to Drive)
+      if (!migratedFromLegacyFirestore) {
+        const sigMap = readDriveSyncedSignatures(acctKey);
+        normalizedCloudSessions.forEach(cs => {
+          const csRecs = sourceRecords.filter(r => (r.sessionId || 'default_session') === cs.id);
+          sigMap[cs.id] = getSessionBundleSyncSignature(cs, csRecs);
+        });
+        writeDriveSyncedSignatures(acctKey, sigMap);
+      }
     }
 
     let restoredNewOrMergedCount = 0;
     const existingById = new Map(records.map(r => [r.id, r]));
-    if (cloudRecords.length > 0) {
-      cloudRecords.forEach(cr => {
+    if (sourceRecords.length > 0) {
+      sourceRecords.forEach(cr => {
         if (!existingById.has(cr.id)) restoredNewOrMergedCount++;
       });
 
       setRecords(prev => {
         const prevMap = new Map(prev.map(r => [r.id, r]));
-        cloudRecords.forEach(cr => {
+        sourceRecords.forEach(cr => {
           const local = prevMap.get(cr.id);
           if (local) {
             // Preserve local unsynced edits and local proof image if present
@@ -2010,10 +2368,10 @@ export default function App() {
               ...cr,
               annotatedImgData: local.annotatedImgData || cr.annotatedImgData,
               driveFileId: cr.driveFileId || local.driveFileId,
-              syncedToCloud: true
+              syncedToCloud: !migratedFromLegacyFirestore
             });
           } else {
-            prevMap.set(cr.id, { ...cr, syncedToCloud: true });
+            prevMap.set(cr.id, { ...cr, syncedToCloud: !migratedFromLegacyFirestore });
           }
         });
         return Array.from(prevMap.values());
@@ -2022,7 +2380,7 @@ export default function App() {
 
     // Identify records with a Drive fileId whose images are not yet cached locally
     const storedImageIds = await getAllStoredProofImageIds();
-    const driveMissingRecords = cloudRecords.filter(cr => {
+    const driveMissingRecords = sourceRecords.filter(cr => {
       if (!cr.driveFileId) return false;
       const local = existingById.get(cr.id);
       if (local?.syncedToCloud === false) return false;
@@ -2035,10 +2393,10 @@ export default function App() {
     if (driveMissingRecords.length > 0) {
       let driveToken: string | null = null;
       try {
-        driveToken = await reauthorizePrimaryDriveToken(Boolean(options?.interactiveDrive));
+        driveToken = await reauthorizePrimaryDriveToken(interactive);
       } catch (err: any) {
-        console.warn('Drive reauthorization skipped/cancelled during restore:', err);
-        if (options?.interactiveDrive) {
+        console.warn('Drive reauthorization skipped/cancelled during image restore:', err);
+        if (interactive) {
           driveWarning =
             err?.message ||
             'Chưa hoàn tất cấp quyền Google Drive nên chưa tải ngầm được ảnh bài thi.';
@@ -2053,22 +2411,24 @@ export default function App() {
 
     return {
       restoredSessions: addedOrUpdatedSessions || normalizedCloudSessions.length,
-      restoredRecords: restoredNewOrMergedCount || cloudRecords.length,
+      restoredRecords: restoredNewOrMergedCount || sourceRecords.length,
       newlyAddedRecords: restoredNewOrMergedCount,
       totalCloudSessions: normalizedCloudSessions.length,
-      totalCloudRecords: cloudRecords.length,
+      totalCloudRecords: sourceRecords.length,
       queuedDriveImages,
-      driveWarning
+      driveWarning,
+      migratedFromLegacyFirestore
     };
   };
 
-  // Automatically smart-merge teacher's Cloud Firestore sessions & records once per sign-in (enables seamless Phone -> PC viewing)
+  // Automatically smart-merge teacher's Google Drive sessions & records once per sign-in if Drive access token is already warm in memory
   useEffect(() => {
     if (!user?.uid) {
       autoCloudRestoredUidRef.current = null;
       return;
     }
     if (!canGrade || !isOnline) return;
+    if (loadedAccountKey !== activeAccountKey || activeAccountKey === 'guest') return;
     if (autoCloudRestoredUidRef.current === user.uid) return;
     autoCloudRestoredUidRef.current = user.uid;
 
@@ -2076,16 +2436,16 @@ export default function App() {
       .then(res => {
         if (res && res.newlyAddedRecords > 0) {
           appToast(
-            `Đã tự động tải ${res.newlyAddedRecords} bài chấm từ Cloud Firestore về thiết bị này.`,
+            `Đã tự động tải ${res.newlyAddedRecords} bài chấm từ Google Drive về thiết bị này.`,
             'info',
             3600
           );
         }
       })
       .catch(err => {
-        console.warn('Auto cloud restore note:', err);
+        console.warn('Auto Drive restore note:', err);
       });
-  }, [user?.uid, canGrade, isOnline]);
+  }, [user?.uid, canGrade, isOnline, loadedAccountKey, activeAccountKey]);
 
   const handleSignOut = async () => {
     bgRestoreRunIdRef.current++;
@@ -2141,14 +2501,14 @@ export default function App() {
 
       {/* GUEST PREVIEW BANNER (unauthenticated users can browse all tabs, must sign in to grade) */}
       {!user && (
-        <div className="shrink-0 bg-indigo-50 text-indigo-950 px-3.5 py-1.5 sm:px-6 border-b border-indigo-200 flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div className="flex items-center gap-2 min-w-0">
-            <Lock className="w-3.5 h-3.5 shrink-0 text-indigo-600" />
+        <div className="shrink-0 bg-indigo-50 text-indigo-950 px-3 py-2 sm:px-6 border-b border-indigo-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-start sm:items-center gap-2 min-w-0 flex-1">
+            <Lock className="w-3.5 h-3.5 shrink-0 mt-0.5 sm:mt-0 text-indigo-600" />
             <span className="font-medium leading-snug">
               Bạn đang xem giao diện ứng dụng. Vui lòng <strong>đăng nhập</strong> để thực hiện chấm bài hoặc liên hệ{' '}
               <a
                 href={`mailto:${SUPPORT_CONTACT_EMAIL}`}
-                className="font-bold text-indigo-700 underline hover:text-indigo-900"
+                className="font-bold text-indigo-700 underline hover:text-indigo-900 break-all"
               >
                 {SUPPORT_CONTACT_EMAIL}
               </a>
@@ -2158,7 +2518,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => handleRequireGradingAuth()}
-            className="px-3 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-[11px] font-bold shadow-xs transition shrink-0"
+            className="w-full sm:w-auto min-h-[40px] sm:min-h-[30px] px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs sm:text-[11px] font-bold shadow-xs transition shrink-0 inline-flex items-center justify-center"
           >
             Đăng nhập ngay
           </button>
@@ -2167,28 +2527,28 @@ export default function App() {
 
       {/* SIGNED IN BUT UNAUTHORIZED / EXPIRED / LOCKED BANNER */}
       {isSignedInButBlocked && (
-        <div className="shrink-0 bg-rose-50 text-rose-950 px-3.5 py-2 sm:px-6 border-b border-rose-200 flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div className="flex items-center gap-2 min-w-0">
-            <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600" />
+        <div className="shrink-0 bg-rose-50 text-rose-950 px-3 py-2 sm:px-6 border-b border-rose-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-start sm:items-center gap-2 min-w-0 flex-1">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 sm:mt-0 text-rose-600" />
             <span className="font-semibold leading-snug">
               {authStatus.message ||
                 `Tài khoản (${activeEmail}) chưa được cấp quyền chấm bài. Vui lòng liên hệ ${SUPPORT_CONTACT_EMAIL}.`}
             </span>
           </div>
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="grid grid-cols-1 xs:grid-cols-2 sm:flex items-center gap-2 w-full sm:w-auto shrink-0">
             <a
               href={`mailto:${SUPPORT_CONTACT_EMAIL}?subject=${encodeURIComponent(
                 `[OMR] Yêu cầu cấp quyền / gia hạn tài khoản: ${activeEmail}`
               )}`}
-              className="inline-flex items-center gap-1 px-2.5 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-[11px] font-bold transition"
+              className="inline-flex items-center justify-center gap-1.5 min-h-[40px] sm:min-h-[30px] px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-xs sm:text-[11px] font-bold transition"
             >
-              <Mail className="w-3 h-3" />
-              <span>Liên hệ {SUPPORT_CONTACT_EMAIL}</span>
+              <Mail className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">Liên hệ {SUPPORT_CONTACT_EMAIL}</span>
             </a>
             <button
               type="button"
               onClick={() => handleOpenSignInModal(authStatus.message || null)}
-              className="px-2.5 py-1 bg-white hover:bg-rose-100 text-rose-800 border border-rose-300 rounded-lg text-[11px] font-bold transition"
+              className="inline-flex items-center justify-center min-h-[40px] sm:min-h-[30px] px-3 py-1.5 bg-white hover:bg-rose-100 text-rose-800 border border-rose-300 rounded-lg text-xs sm:text-[11px] font-bold transition"
             >
               Đổi tài khoản
             </button>
@@ -2198,29 +2558,29 @@ export default function App() {
 
       {/* EXPIRING SOON BANNER */}
       {canGrade && authStatus.isExpiringSoon && !dismissExpiryBanner && (
-        <div className="shrink-0 bg-amber-500 text-slate-950 px-3.5 py-1.5 sm:px-6 shadow-sm border-b border-amber-600 flex items-center justify-between gap-3 text-xs font-semibold">
-          <div className="flex items-center gap-2 min-w-0">
-            <AlertTriangle className="w-4 h-4 shrink-0 text-slate-950 animate-bounce" />
-            <span className="truncate">
+        <div className="shrink-0 bg-amber-500 text-slate-950 px-3 py-2 sm:px-6 shadow-sm border-b border-amber-600 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 text-xs font-semibold">
+          <div className="flex items-start sm:items-center gap-2 min-w-0 flex-1">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 sm:mt-0 text-slate-950" />
+            <span className="leading-snug sm:truncate">
               {authStatus.message ||
                 `Tài khoản của Thầy/Cô sẽ hết hạn sau ${authStatus.daysRemaining} ngày (ngày ${authStatus.member?.endDate}). Vui lòng liên hệ ${SUPPORT_CONTACT_EMAIL} để được gia hạn.`}
             </span>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center justify-end gap-2 w-full sm:w-auto shrink-0">
             <a
               href={`mailto:${SUPPORT_CONTACT_EMAIL}?subject=${encodeURIComponent(
                 `[OMR] Yêu cầu gia hạn tài khoản OMR: ${activeEmail}`
               )}`}
-              className="px-2.5 py-1 bg-slate-950 hover:bg-slate-900 text-amber-300 rounded-lg text-[11px] font-bold shadow-sm transition"
+              className="flex-1 sm:flex-none inline-flex items-center justify-center min-h-[40px] sm:min-h-[30px] px-3 py-1.5 bg-slate-950 hover:bg-slate-900 text-amber-300 rounded-lg text-xs sm:text-[11px] font-bold shadow-sm transition whitespace-nowrap"
             >
               Gia Hạn Ngay
             </a>
             <button
               onClick={() => setDismissExpiryBanner(true)}
-              className="p-1 hover:bg-amber-600/50 rounded-lg text-slate-950 transition"
+              className="min-w-[40px] min-h-[40px] sm:min-w-[30px] sm:min-h-[30px] inline-flex items-center justify-center hover:bg-amber-600/50 rounded-lg text-slate-950 transition"
               title="Đóng thông báo"
             >
-              <X className="w-3.5 h-3.5" />
+              <X className="w-4 h-4" />
             </button>
           </div>
         </div>
@@ -2236,6 +2596,7 @@ export default function App() {
       >
           {currentTab === 'scanner' && (
             <ScannerTab
+              key={activeAccountKey}
               language={language}
               soundEnabled={soundEnabled}
               sessions={sessions}
@@ -2268,6 +2629,7 @@ export default function App() {
               answerKeys={activeSessionAnswerKeys}
               records={records}
               onSaveRecord={rec => handleSaveRecord(rec, true)}
+              onDeleteRecord={handleDeleteRecord}
               onViewScorecard={handleOpenScorecard}
               onDownloadZip={() => handleDownloadZip()}
               onExportClassZip={(sessId, cls) => handleDownloadZip(sessId, cls)}
@@ -2282,6 +2644,7 @@ export default function App() {
 
           {currentTab === 'history' && (
             <HistoryTab
+              key={activeAccountKey}
               language={language}
               sessions={sessions}
               templates={templates}
@@ -2316,6 +2679,7 @@ export default function App() {
 
           {currentTab === 'analytics' && (
             <AnalyticsTab
+              key={activeAccountKey}
               language={language}
               records={records}
               activeSession={activeSession}
@@ -2324,6 +2688,7 @@ export default function App() {
 
           {currentTab === 'templates' && (
             <TemplatesTab
+              key={activeAccountKey}
               language={language}
               templates={templates}
               activeTemplateId={activeTemplate.id}
@@ -2352,6 +2717,7 @@ export default function App() {
 
           {currentTab === 'answerKeys' && (
             <AnswerKeysTab
+              key={activeAccountKey}
               language={language}
               sessions={sessions}
               activeSessionId={activeSessionId}
@@ -2372,6 +2738,7 @@ export default function App() {
 
           {currentTab === 'members' && (
             <MembersTab
+              key={activeAccountKey}
               members={members}
               onMembersChange={setMembers}
               currentUserProfile={userProfile}
@@ -2381,6 +2748,7 @@ export default function App() {
 
           {currentTab === 'security' && (
             <SecurityTab
+              key={activeAccountKey}
               language={language}
               userProfile={userProfile}
               canGrade={canGrade}
@@ -2509,14 +2877,14 @@ export default function App() {
                 </p>
               </div>
 
-              <div className="flex items-center gap-1.5 flex-shrink-0">
+              <div className="flex items-center gap-2 flex-shrink-0">
                 {orderedList.length > 1 && (
                   <div className="flex items-center gap-1 bg-white border border-slate-200 rounded-xl p-1 shadow-2xs">
                     <button
                       type="button"
                       disabled={!hasPrev}
                       onClick={() => hasPrev && void handleOpenProofModal(orderedList[currentIdx - 1])}
-                      className="px-2 py-1 text-xs font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-35 disabled:hover:bg-transparent rounded-lg inline-flex items-center gap-1 transition"
+                      className="min-w-[40px] min-h-[40px] sm:min-w-0 sm:min-h-[32px] px-2 py-1 text-xs font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-35 disabled:hover:bg-transparent rounded-lg inline-flex items-center justify-center gap-1 transition"
                       title="Bài trước (phím ←)"
                     >
                       <ChevronLeft className="w-4 h-4" />
@@ -2529,7 +2897,7 @@ export default function App() {
                       type="button"
                       disabled={!hasNext}
                       onClick={() => hasNext && void handleOpenProofModal(orderedList[currentIdx + 1])}
-                      className="px-2 py-1 text-xs font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-35 disabled:hover:bg-transparent rounded-lg inline-flex items-center gap-1 transition"
+                      className="min-w-[40px] min-h-[40px] sm:min-w-0 sm:min-h-[32px] px-2 py-1 text-xs font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-35 disabled:hover:bg-transparent rounded-lg inline-flex items-center justify-center gap-1 transition"
                       title="Bài kế tiếp (phím →)"
                     >
                       <span className="hidden sm:inline">Bài tiếp</span>
@@ -2540,7 +2908,7 @@ export default function App() {
 
                 <button
                   onClick={() => setProofModalRecord(null)}
-                  className="text-slate-400 hover:text-slate-600 p-1.5 rounded-lg"
+                  className="text-slate-400 hover:text-slate-600 min-w-[40px] min-h-[40px] sm:min-w-0 sm:min-h-0 p-2 sm:p-1.5 rounded-lg inline-flex items-center justify-center"
                   title="Đóng"
                 >
                   <X className="w-5 h-5" />
@@ -2557,12 +2925,12 @@ export default function App() {
               </div>
             )}
 
-            <div className="p-4 bg-slate-900 flex items-center justify-center overflow-hidden min-h-[200px] relative">
+            <div className="p-3 sm:p-4 bg-slate-900 flex items-center justify-center overflow-hidden min-h-[200px] relative">
               {proofModalRecord.annotatedImgData ? (
                 <img
                   src={proofModalRecord.annotatedImgData}
                   alt="Minh chứng bài thi"
-                  className="max-w-full h-auto max-h-[60vh] object-contain rounded"
+                  className="max-w-full h-auto max-h-[55vh] sm:max-h-[60vh] object-contain rounded"
                 />
               ) : isHydratingProofModal ? (
                 <div className="text-center text-slate-200 text-xs space-y-2 py-8">
@@ -2586,32 +2954,32 @@ export default function App() {
               )}
             </div>
 
-            <div className="px-4 sm:px-5 py-3 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2">
+            <div className="px-4 sm:px-5 py-3 border-t border-slate-200 bg-slate-50 flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center justify-between gap-2">
+              <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-center gap-2">
                 <button
                   onClick={() => {
                     const rec = proofModalRecord;
                     setProofModalRecord(null);
                     void handleOpenRegradingRecord(rec);
                   }}
-                  className="px-3.5 py-2 bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold rounded-xl shadow-sm transition"
+                  className="min-h-[42px] sm:min-h-[36px] px-3.5 py-2 bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold rounded-xl shadow-sm transition inline-flex items-center justify-center"
                 >
                   Phúc Khảo / Chấm Lại Bài Này
                 </button>
                 <button
                   type="button"
                   onClick={() => handleStartRetakeRecord(proofModalRecord)}
-                  className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl shadow-sm inline-flex items-center gap-1.5 transition"
+                  className="min-h-[42px] sm:min-h-[36px] px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl shadow-sm inline-flex items-center justify-center gap-1.5 transition"
                 >
                   <Camera className="w-3.5 h-3.5" />
                   <span>Chụp lại bài này</span>
                 </button>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="grid grid-cols-2 sm:flex items-center gap-2">
                 <button
                   onClick={() => setProofModalRecord(null)}
-                  className="px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 text-xs font-semibold rounded-xl"
+                  className="min-h-[42px] sm:min-h-[36px] px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 text-xs font-semibold rounded-xl inline-flex items-center justify-center"
                 >
                   Đóng
                 </button>
@@ -2623,7 +2991,7 @@ export default function App() {
                       link.href = proofModalRecord.annotatedImgData || '';
                       link.click();
                     }}
-                    className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl shadow-sm transition"
+                    className="min-h-[42px] sm:min-h-[36px] px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl shadow-sm transition inline-flex items-center justify-center"
                   >
                     Tải Ảnh Về Máy
                   </button>

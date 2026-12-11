@@ -1,5 +1,6 @@
 import {
   AnswerKeyData,
+  CalibrationBlock,
   ExamTemplate,
   GradedRecord,
   LearnedTemplateLayout,
@@ -2002,25 +2003,29 @@ export function computeSheetBlockOffsets(
   const examCode = estimateBlockGridOffset(data, w, h, examPts, 5);
 
   // 2. SBD block
-  const sbdCols = template?.learnedConfig?.sbdCols || [185, 209, 231, 255, 278, 301];
+  const sbdCols =
+    template?.learnedConfig?.sbdCols !== undefined
+      ? template.learnedConfig.sbdCols
+      : [185, 209, 231, 255, 278, 301];
   const sbdYs = template?.learnedConfig?.sbdYs || [242, 266, 290, 314, 338, 362, 386, 410, 434, 458];
   const sbdPts: { x: number; y: number }[] = [];
   for (const cx of sbdCols) {
     for (const cy of sbdYs) sbdPts.push({ x: cx, y: cy });
   }
-  const sbd = estimateBlockGridOffset(data, w, h, sbdPts, 5);
+  const sbd = sbdPts.length > 0 ? estimateBlockGridOffset(data, w, h, sbdPts, 5) : { dx: 0, dy: 0 };
 
-  // 3. Part I column blocks (1 uniform shift per 12-question column group)
+  // 3. Part I column blocks (1 uniform shift per column group)
   const p1Count = template ? template.p1Count : 12;
   const learnedP1 = template?.learnedConfig?.p1Coords;
   const actualP1Limit = learnedP1 && learnedP1.length > 0 ? learnedP1.length : p1Count;
+  const p1RowsPerCol = Math.max(1, template?.learnedConfig?.p1RowsPerCol || 12);
   const defaultP1Ys = [198, 221, 245, 269, 292, 317, 340, 365, 388, 412, 436, 459];
-  const numP1Cols = Math.max(1, Math.ceil(actualP1Limit / 12));
+  const numP1Cols = Math.max(1, Math.ceil(actualP1Limit / p1RowsPerCol));
   const p1Cols: SheetGridOffset[] = [];
   for (let colIdx = 0; colIdx < numP1Cols; colIdx++) {
     const colPts: { x: number; y: number }[] = [];
-    const startQ = colIdx * 12 + 1;
-    const endQ = Math.min(actualP1Limit, (colIdx + 1) * 12);
+    const startQ = colIdx * p1RowsPerCol + 1;
+    const endQ = Math.min(actualP1Limit, (colIdx + 1) * p1RowsPerCol);
     for (let q = startQ; q <= endQ; q++) {
       if (learnedP1 && learnedP1[q - 1]) {
         for (const o of learnedP1[q - 1].options) colPts.push({ x: o.x, y: o.y });
@@ -2235,8 +2240,22 @@ export function detectStudentIdFromSheet(
   const imgData = ctx.getImageData(0, 0, w, h);
   const data = imgData.data;
 
-  const baseCols = template?.learnedConfig?.sbdCols || [185, 209, 231, 255, 278, 301];
+  const baseCols =
+    template?.learnedConfig?.sbdCols !== undefined
+      ? template.learnedConfig.sbdCols
+      : [185, 209, 231, 255, 278, 301];
   const baseYs = template?.learnedConfig?.sbdYs || [242, 266, 290, 314, 338, 362, 386, 410, 434, 458];
+  if (baseCols.length === 0) {
+    return {
+      studentId: '',
+      rawStudentId: '',
+      hasFilledSbd: false,
+      filledColsCount: 0,
+      totalCols: 0,
+      ambiguousColsCount: 0,
+      bubbles: []
+    };
+  }
   const offset =
     precomputedOffset ??
     estimateBlockGridOffset(
@@ -2894,7 +2913,11 @@ export function gradeCanonicalCanvas(
           : `Mã đề "${resolvedExamCodeRaw || examCode}" không có trong danh sách đáp án (${validCodes.join(', ')}).`);
 
   // Resolve SBD status
-  const sbdColsCount = (template?.learnedConfig?.sbdCols || [185, 209, 231, 255, 278, 301]).length;
+  const sbdColsCount = (
+    template?.learnedConfig?.sbdCols !== undefined
+      ? template.learnedConfig.sbdCols
+      : [185, 209, 231, 255, 278, 301]
+  ).length;
   const detectedSbd = sbdData.studentId || '';
   const resolvedSbdFilledCols =
     validationOverrides?.sbdFilledCols ??
@@ -2903,13 +2926,15 @@ export function gradeCanonicalCanvas(
   const resolvedSbdTotalCols = validationOverrides?.sbdTotalCols ?? sbdData.totalCols ?? sbdColsCount;
   const resolvedSbdStatus: 'valid' | 'missing' | 'incomplete' | 'ambiguous' | 'disabled' =
     validationOverrides?.sbdStatus ??
-    (sbdData.hasFilledSbd
-      ? 'valid'
-      : (sbdData.ambiguousColsCount ?? 0) > 0
-        ? 'ambiguous'
-        : resolvedSbdFilledCols === 0
-          ? 'missing'
-          : 'incomplete');
+    (resolvedSbdTotalCols === 0
+      ? 'disabled'
+      : sbdData.hasFilledSbd
+        ? 'valid'
+        : (sbdData.ambiguousColsCount ?? 0) > 0
+          ? 'ambiguous'
+          : resolvedSbdFilledCols === 0
+            ? 'missing'
+            : 'incomplete');
   const resolvedSbdError =
     resolvedSbdStatus === 'valid' || resolvedSbdStatus === 'disabled'
       ? undefined
@@ -3021,7 +3046,8 @@ export function gradeCanonicalCanvas(
       questionOptions = p1Options.map((opt, i) => ({ opt, x: baseXs[i], y: rawY }));
     }
 
-    const colBlockIdx = Math.floor((q - 1) / 12);
+    const p1RowsPerCol = Math.max(1, template?.learnedConfig?.p1RowsPerCol || 12);
+    const colBlockIdx = Math.floor((q - 1) / p1RowsPerCol);
     const p1Off = blockOffsets.p1Cols[colBlockIdx] || blockOffsets.p1Cols[0] || ZERO_GRID_OFFSET;
     const snappedPoints = questionOptions.map(pt => ({ x: pt.x + p1Off.dx, y: pt.y + p1Off.dy }));
     const densities = snappedPoints.map(pt => getBubbleMean(pt.x, pt.y, 6));
@@ -3715,6 +3741,7 @@ export interface LearnTemplateOptions {
   hasPart1: boolean;
   p1Count: number;
   p1ScoreEach: number;
+  p1RowsPerCol?: number;
   hasPart2: boolean;
   p2Count: number;
   p2ScoreEach: number;
@@ -3722,24 +3749,30 @@ export interface LearnTemplateOptions {
   hasPart3: boolean;
   p3Count: number;
   p3ScoreEach: number;
+  p3RowsPerCol?: number;
   hasPart4: boolean;
   p4Count: number;
   p4ScoreEach: number;
+  p4Mode?: 'text' | 'bubbles';
+  hasExamCode?: boolean;
+  examCodeColsCount?: number;
+  hasSbd?: boolean;
+  sbdColsCount?: number;
+}
+
+export interface PreparedCanonicalTemplate {
+  canonicalCanvas: HTMLCanvasElement;
+  canonicalDataUrl: string;
+  foundCorners: boolean;
 }
 
 /**
- * Learns and calibrates an uploaded template sheet according to 1000x500 canonical standard.
- * Warps if 4 corner black markers are found; generates preview overlays for Parts I, II, III, IV.
+ * Warps an uploaded custom sheet to canonical 1000x500 canvas using 4 corner markers if detected,
+ * or fits cleanly into 1000x500 and adds standard 16x16 corner anchors if absent.
  */
-export function learnTemplateLayoutFromImage(
-  source: HTMLImageElement | HTMLCanvasElement,
-  options: LearnTemplateOptions
-): {
-  canonicalCanvas: HTMLCanvasElement;
-  canonicalDataUrl: string;
-  previewDataUrl: string;
-  learnedConfig: LearnedTemplateLayout;
-} {
+export function prepareCanonicalTemplateImage(
+  source: HTMLImageElement | HTMLCanvasElement
+): PreparedCanonicalTemplate {
   const off = document.createElement('canvas');
   const srcW = (source as HTMLImageElement).naturalWidth || source.width || 1000;
   const srcH = (source as HTMLImageElement).naturalHeight || source.height || 500;
@@ -3748,14 +3781,14 @@ export function learnTemplateLayoutFromImage(
   const offCtx = off.getContext('2d')!;
   offCtx.drawImage(source, 0, 0, srcW, srcH);
 
-  // Step 1: Detect 4 corner markers
   const quad = find4CornerMarkers(offCtx, srcW, srcH);
   let canonicalCanvas: HTMLCanvasElement;
+  let foundCorners = false;
 
   if (quad) {
     canonicalCanvas = warpToCanonicalCanvas(off, quad, 1000, 500);
+    foundCorners = true;
   } else {
-    // If not found, fit into 1000x500 and add standard 16x16 corner markers
     canonicalCanvas = document.createElement('canvas');
     canonicalCanvas.width = 1000;
     canonicalCanvas.height = 500;
@@ -3772,117 +3805,777 @@ export function learnTemplateLayoutFromImage(
     cCtx.fillRect(1000 - 12 - mSize, 500 - 12 - mSize, mSize, mSize);
   }
 
-  // Ensure canonical orientation
   autoCorrectOrientation(canonicalCanvas);
 
-  // Step 2: Calibrate Part I bubbles
-  const p1Coords: { q: number; options: { opt: string; x: number; y: number }[] }[] = [];
-  const p1Options = ['A', 'B', 'C', 'D'];
-  const p1Ys = [198, 221, 245, 269, 292, 317, 340, 365, 388, 412, 436, 459];
+  return {
+    canonicalCanvas,
+    canonicalDataUrl: canonicalCanvas.toDataURL('image/jpeg', 0.78),
+    foundCorners
+  };
+}
 
+function clampRectToCanvas(
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  minW = 24,
+  minH = 24
+): { x: number; y: number; w: number; h: number } {
+  const cw = Math.max(minW, Math.min(960, Math.round(w * 10) / 10));
+  const ch = Math.max(minH, Math.min(460, Math.round(h * 10) / 10));
+  const cx = Math.max(10, Math.min(990 - cw, Math.round(x * 10) / 10));
+  const cy = Math.max(10, Math.min(490 - ch, Math.round(y * 10) / 10));
+  return { x: cx, y: cy, w: cw, h: ch };
+}
+
+function rectFromCenters(
+  xs: number[],
+  ys: number[],
+  fallbackStepX = 23,
+  fallbackStepY = 24
+): { x: number; y: number; w: number; h: number } {
+  const cols = Math.max(1, xs.length);
+  const rows = Math.max(1, ys.length);
+  const stepX = cols > 1 ? (xs[cols - 1] - xs[0]) / (cols - 1) : fallbackStepX;
+  const stepY = rows > 1 ? (ys[rows - 1] - ys[0]) / (rows - 1) : fallbackStepY;
+  const x = xs[0] - stepX / 2;
+  const y = ys[0] - stepY / 2;
+  return clampRectToCanvas(x, y, Math.max(18, stepX * cols), Math.max(18, stepY * rows));
+}
+
+export interface BlockBubblePoint {
+  row: number;
+  col: number;
+  x: number;
+  y: number;
+  label: string;
+}
+
+/**
+ * Computes exact bubble center coordinates for every cell inside a CalibrationBlock.
+ */
+export function getBlockBubbleCenters(block: CalibrationBlock): BlockBubblePoint[] {
+  const cols = Math.max(1, block.cols);
+  const rows = Math.max(1, block.rows);
+  const cw = block.w / cols;
+  const ch = block.h / rows;
+  const pts: BlockBubblePoint[] = [];
+
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const cx = Math.round((block.x + (c + 0.5) * cw) * 10) / 10;
+      const cy = Math.round((block.y + (r + 0.5) * ch) * 10) / 10;
+      const label =
+        block.kind === 'examCode' || block.kind === 'sbd'
+          ? String(r)
+          : block.colLabels?.[c] || String(c + 1);
+      pts.push({ row: r, col: c, x: cx, y: cy, label });
+    }
+  }
+  return pts;
+}
+
+/**
+ * Generates clean default draggable/resizable calibration blocks for any sheet configuration.
+ */
+export function createDefaultCalibrationBlocks(options: LearnTemplateOptions): CalibrationBlock[] {
+  const blocks: CalibrationBlock[] = [];
+  const digitLabels = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'];
+  const defaultDigitYs = [242, 266, 290, 314, 338, 362, 386, 410, 434, 458];
+
+  // 1. Mã đề
+  if (options.hasExamCode !== false) {
+    const examColsCount = Math.max(1, Math.min(6, options.examCodeColsCount ?? 3));
+    const examXs = Array.from({ length: examColsCount }, (_, i) => 62 + i * 23);
+    const rect = rectFromCenters(examXs, defaultDigitYs, 23, 24);
+    blocks.push({
+      id: 'examCode',
+      kind: 'examCode',
+      label: `Mã đề (${examColsCount} cột)`,
+      ...rect,
+      rows: 10,
+      cols: examColsCount,
+      startIndex: 1,
+      rowLabels: digitLabels,
+      enabled: true
+    });
+  }
+
+  // 2. SBD
+  if (options.hasSbd !== false) {
+    const sbdColsCount = Math.max(1, Math.min(10, options.sbdColsCount ?? 6));
+    const sbdXs = Array.from({ length: sbdColsCount }, (_, i) => 185 + i * 23.2);
+    const rect = rectFromCenters(sbdXs, defaultDigitYs, 23.2, 24);
+    blocks.push({
+      id: 'sbd',
+      kind: 'sbd',
+      label: `SBD (${sbdColsCount} cột)`,
+      ...rect,
+      rows: 10,
+      cols: sbdColsCount,
+      startIndex: 1,
+      rowLabels: digitLabels,
+      enabled: true
+    });
+  }
+
+  // 3. Part I (Trắc nghiệm A/B/C/D) - 1 draggable block per column
   if (options.hasPart1 && options.p1Count > 0) {
-    for (let q = 1; q <= options.p1Count; q++) {
-      const colIdx = Math.floor((q - 1) / 12);
-      const rowInCol = (q - 1) % 12;
-      const rawY = p1Ys[rowInCol] || 198;
-      const baseXs = colIdx === 0
-        ? [381, 404, 426, 449]
-        : colIdx === 1
-          ? [495, 518, 540, 563]
-          : colIdx === 2
-            ? [605, 628, 650, 673]
-            : [715, 738, 760, 783];
+    const rowsPerCol = Math.max(4, Math.min(25, options.p1RowsPerCol || 12));
+    const numCols = Math.ceil(options.p1Count / rowsPerCol);
+    const baseColStarts = [381, 495, 605, 715, 825];
+    const defaultP1Ys = [198, 221, 245, 269, 292, 317, 340, 365, 388, 412, 436, 459];
 
-      const optsWithCoords = p1Options.map((opt, i) => {
-        return { opt, x: baseXs[i], y: rawY };
+    for (let colIdx = 0; colIdx < numCols; colIdx++) {
+      const startQ = colIdx * rowsPerCol + 1;
+      const endQ = Math.min(options.p1Count, (colIdx + 1) * rowsPerCol);
+      const countInCol = endQ - startQ + 1;
+      const startX = baseColStarts[colIdx] ?? 381 + colIdx * 112;
+      const xs = [startX, startX + 23, startX + 45, startX + 68];
+      const ys = Array.from({ length: countInCol }, (_, r) =>
+        r < defaultP1Ys.length && rowsPerCol <= 12
+          ? defaultP1Ys[r]
+          : 196 + r * Math.min(24, 276 / Math.max(1, rowsPerCol))
+      );
+      const rect = rectFromCenters(xs, ys, 23, 23.7);
+      blocks.push({
+        id: `p1_col_${colIdx}`,
+        kind: 'p1',
+        label: `P.I (${startQ}–${endQ})`,
+        ...rect,
+        rows: countInCol,
+        cols: 4,
+        startIndex: startQ,
+        colLabels: ['A', 'B', 'C', 'D'],
+        enabled: true
       });
-      p1Coords.push({ q, options: optsWithCoords });
     }
   }
 
-  // Step 3: Calibrate Part II (Đúng/Sai)
-  const p2Coords: { q: number; subs: { sub: string; xd: number; xs: number; y: number }[] }[] = [];
-  const p2Cols: Record<number, [number, number]> = {
-    1: [671, 694],
-    2: [753, 775],
-    3: [858, 881],
-    4: [940, 963]
-  };
-  const p2Ys = [222, 246, 270, 294];
-  const subItems = ['a', 'b', 'c', 'd'];
-
+  // 4. Part II (Đúng/Sai a,b,c,d) - 1 draggable block per question
   if (options.hasPart2 && options.p2Count > 0) {
-    for (let q = 1; q <= Math.min(8, options.p2Count); q++) {
-      const [xd, xs] = p2Cols[q] || [671, 694];
-      const subs = subItems.map((sub, i) => ({
+    const p2DefaultCols: [number, number][] = [
+      [671, 694],
+      [753, 775],
+      [858, 881],
+      [940, 963]
+    ];
+    const p2Row1Ys = [222, 246, 270, 294];
+    const p2Row2Ys = [350, 374, 398, 422];
+    const count = Math.min(8, options.p2Count);
+
+    for (let q = 1; q <= count; q++) {
+      const colSlot = (q - 1) % 4;
+      const rowGroup = Math.floor((q - 1) / 4);
+      const [xd, xs] = p2DefaultCols[colSlot];
+      const ys = rowGroup === 0 ? p2Row1Ys : p2Row2Ys;
+      const rect = rectFromCenters([xd, xs], ys, 23, 24);
+      blocks.push({
+        id: `p2_q_${q}`,
+        kind: 'p2',
+        label: `P.II C${q}`,
+        ...rect,
+        rows: 4,
+        cols: 2,
+        startIndex: q,
+        colLabels: ['Đ', 'S'],
+        rowLabels: ['a', 'b', 'c', 'd'],
+        enabled: true
+      });
+    }
+  }
+
+  // 5. Part III (Ghép nối A/B/C/D) - supports up to 20 items, split cleanly into blocks
+  if (options.hasPart3 && options.p3Count > 0) {
+    const p3Count = Math.min(20, options.p3Count);
+    const defaultRowsPerCol =
+      options.p3RowsPerCol ||
+      (p3Count <= 6 ? p3Count : Math.ceil(p3Count / 2));
+    const rowsPerCol = Math.max(2, Math.min(12, defaultRowsPerCol));
+    const numCols = Math.ceil(p3Count / rowsPerCol);
+
+    for (let colIdx = 0; colIdx < numCols; colIdx++) {
+      const startItem = colIdx * rowsPerCol + 1;
+      const endItem = Math.min(p3Count, (colIdx + 1) * rowsPerCol);
+      const countInCol = endItem - startItem + 1;
+      const baseX = colIdx === 0 ? 671 : 671 + colIdx * 120;
+      const xs = [baseX, baseX + 23, baseX + 46, baseX + 69];
+      const stepY = countInCol <= 5 ? 25 : Math.max(18, Math.min(24, 130 / countInCol));
+      const ys = Array.from({ length: countInCol }, (_, r) => 345 + r * stepY);
+      const rect = rectFromCenters(xs, ys, 23, stepY);
+      blocks.push({
+        id: `p3_col_${colIdx}`,
+        kind: 'p3',
+        label: numCols > 1 ? `P.III (${startItem}–${endItem})` : `P.III (1–${p3Count})`,
+        ...rect,
+        rows: countInCol,
+        cols: 4,
+        startIndex: startItem,
+        colLabels: ['A', 'B', 'C', 'D'],
+        enabled: true
+      });
+    }
+  }
+
+  // 6. Part IV (Điền khuyết / Tô A-D or ô chữ)
+  if (options.hasPart4 && options.p4Count > 0) {
+    const p4Count = Math.min(16, options.p4Count);
+    const mode = options.p4Mode === 'bubbles' ? 'bubbles' : 'text';
+    if (mode === 'bubbles') {
+      const rowsPerCol = p4Count <= 8 ? p4Count : Math.ceil(p4Count / 2);
+      const numCols = Math.ceil(p4Count / rowsPerCol);
+      for (let colIdx = 0; colIdx < numCols; colIdx++) {
+        const startItem = colIdx * rowsPerCol + 1;
+        const endItem = Math.min(p4Count, (colIdx + 1) * rowsPerCol);
+        const countInCol = endItem - startItem + 1;
+        const baseX = colIdx === 0 ? 840 : 840 - colIdx * 110;
+        const xs = [baseX, baseX + 23, baseX + 46, baseX + 69];
+        const stepY = countInCol <= 5 ? 24 : Math.max(18, 125 / countInCol);
+        const ys = Array.from({ length: countInCol }, (_, r) => 355 + r * stepY);
+        const rect = rectFromCenters(xs, ys, 23, stepY);
+        blocks.push({
+          id: `p4_b_${colIdx}`,
+          kind: 'p4_bubbles',
+          label: numCols > 1 ? `P.IV (${startItem}–${endItem})` : `P.IV (A–D)`,
+          ...rect,
+          rows: countInCol,
+          cols: 4,
+          startIndex: startItem,
+          colLabels: ['A', 'B', 'C', 'D'],
+          enabled: true
+        });
+      }
+    } else {
+      const stepY = p4Count <= 5 ? 28 : Math.max(18, 130 / p4Count);
+      const rect = clampRectToCanvas(790, 336, 172, p4Count * stepY);
+      blocks.push({
+        id: 'p4_text_0',
+        kind: 'p4_text',
+        label: `P.IV Điền khuyết (1–${p4Count})`,
+        ...rect,
+        rows: p4Count,
+        cols: 1,
+        startIndex: 1,
+        enabled: true
+      });
+    }
+  }
+
+  return blocks;
+}
+
+/**
+ * Reconstructs CalibrationBlock[] from an existing template (preserving custom calibrated positions).
+ */
+export function extractCalibrationBlocksFromTemplate(template: ExamTemplate): CalibrationBlock[] {
+  const lc = template.learnedConfig;
+  if (lc?.calibrationBlocks && lc.calibrationBlocks.length > 0) {
+    return lc.calibrationBlocks.map(b => ({ ...b }));
+  }
+
+  const options: LearnTemplateOptions = {
+    hasPart1: template.hasPart1 ?? template.p1Count > 0,
+    p1Count: template.p1Count || 0,
+    p1ScoreEach: template.p1ScoreEach ?? 0.25,
+    p1RowsPerCol: lc?.p1RowsPerCol || 12,
+    hasPart2: template.hasPart2 ?? template.p2Count > 0,
+    p2Count: template.p2Count || 0,
+    p2ScoreEach: template.p2ScoreEach ?? 0.25,
+    p2Mode: template.p2Mode || 'equal',
+    hasPart3: template.hasPart3 ?? (template.p3Count || 0) > 0,
+    p3Count: template.p3Count || 0,
+    p3ScoreEach: template.p3ScoreEach ?? 0.25,
+    hasPart4: template.hasPart4 ?? (template.p4Count || 0) > 0,
+    p4Count: template.p4Count || 0,
+    p4ScoreEach: template.p4ScoreEach ?? 0.25,
+    p4Mode: template.p4Mode || lc?.p4Mode || (lc?.p4BubbleCoords?.length ? 'bubbles' : 'text'),
+    hasExamCode: true,
+    examCodeColsCount: lc?.examCodeCols?.length || 3,
+    hasSbd: lc?.sbdCols ? lc.sbdCols.length > 0 : true,
+    sbdColsCount: lc?.sbdCols?.length || 6
+  };
+
+  if (!lc) {
+    return createDefaultCalibrationBlocks(options);
+  }
+
+  const blocks: CalibrationBlock[] = [];
+  const digitLabels = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'];
+  const defaultYs = [242, 266, 290, 314, 338, 362, 386, 410, 434, 458];
+
+  const examCols = lc.examCodeCols && lc.examCodeCols.length > 0 ? lc.examCodeCols : [62, 85, 108];
+  const examYs = lc.examCodeYs && lc.examCodeYs.length === 10 ? lc.examCodeYs : defaultYs;
+  blocks.push({
+    id: 'examCode',
+    kind: 'examCode',
+    label: `Mã đề (${examCols.length} cột)`,
+    ...rectFromCenters(examCols, examYs, 23, 24),
+    rows: 10,
+    cols: examCols.length,
+    startIndex: 1,
+    rowLabels: digitLabels,
+    enabled: true
+  });
+
+  if (lc.sbdCols === undefined || lc.sbdCols.length > 0) {
+    const sCols = lc.sbdCols && lc.sbdCols.length > 0 ? lc.sbdCols : [185, 209, 231, 255, 278, 301];
+    const sYs = lc.sbdYs && lc.sbdYs.length === 10 ? lc.sbdYs : defaultYs;
+    blocks.push({
+      id: 'sbd',
+      kind: 'sbd',
+      label: `SBD (${sCols.length} cột)`,
+      ...rectFromCenters(sCols, sYs, 23, 24),
+      rows: 10,
+      cols: sCols.length,
+      startIndex: 1,
+      rowLabels: digitLabels,
+      enabled: true
+    });
+  }
+
+  if (lc.p1Coords && lc.p1Coords.length > 0) {
+    const rowsPerCol = lc.p1RowsPerCol || 12;
+    const numCols = Math.ceil(lc.p1Coords.length / rowsPerCol);
+    for (let colIdx = 0; colIdx < numCols; colIdx++) {
+      const slice = lc.p1Coords.slice(colIdx * rowsPerCol, (colIdx + 1) * rowsPerCol);
+      if (slice.length === 0) continue;
+      const xs = slice[0].options.map(o => o.x);
+      const ys = slice.map(q => q.options[0].y);
+      blocks.push({
+        id: `p1_col_${colIdx}`,
+        kind: 'p1',
+        label: `P.I (${slice[0].q}–${slice[slice.length - 1].q})`,
+        ...rectFromCenters(xs, ys, 23, 23.7),
+        rows: slice.length,
+        cols: xs.length,
+        startIndex: slice[0].q,
+        colLabels: slice[0].options.map(o => o.opt),
+        enabled: true
+      });
+    }
+  }
+
+  if (lc.p2Coords && lc.p2Coords.length > 0) {
+    lc.p2Coords.forEach(item => {
+      const xs = [item.subs[0].xd, item.subs[0].xs];
+      const ys = item.subs.map(s => s.y);
+      blocks.push({
+        id: `p2_q_${item.q}`,
+        kind: 'p2',
+        label: `P.II C${item.q}`,
+        ...rectFromCenters(xs, ys, 23, 24),
+        rows: item.subs.length,
+        cols: 2,
+        startIndex: item.q,
+        colLabels: ['Đ', 'S'],
+        rowLabels: item.subs.map(s => s.sub),
+        enabled: true
+      });
+    });
+  }
+
+  if (lc.p3Coords && lc.p3Coords.length > 0) {
+    const xs = lc.p3Coords[0].options.map(o => o.x);
+    const ys = lc.p3Coords.map(c => c.options[0].y);
+    blocks.push({
+      id: 'p3_col_0',
+      kind: 'p3',
+      label: `P.III (1–${lc.p3Coords.length})`,
+      ...rectFromCenters(xs, ys, 23, 25),
+      rows: lc.p3Coords.length,
+      cols: xs.length,
+      startIndex: 1,
+      colLabels: lc.p3Coords[0].options.map(o => o.opt),
+      enabled: true
+    });
+  }
+
+  if (lc.p4BubbleCoords && lc.p4BubbleCoords.length > 0) {
+    const xs = lc.p4BubbleCoords[0].options.map(o => o.x);
+    const ys = lc.p4BubbleCoords.map(c => c.options[0].y);
+    blocks.push({
+      id: 'p4_b_0',
+      kind: 'p4_bubbles',
+      label: `P.IV (A–D)`,
+      ...rectFromCenters(xs, ys, 23, 24),
+      rows: lc.p4BubbleCoords.length,
+      cols: xs.length,
+      startIndex: 1,
+      colLabels: lc.p4BubbleCoords[0].options.map(o => o.opt),
+      enabled: true
+    });
+  } else if (lc.p4Coords && lc.p4Coords.length > 0) {
+    const first = lc.p4Coords[0].box;
+    const last = lc.p4Coords[lc.p4Coords.length - 1].box;
+    blocks.push({
+      id: 'p4_text_0',
+      kind: 'p4_text',
+      label: `P.IV Điền khuyết (1–${lc.p4Coords.length})`,
+      ...clampRectToCanvas(first.x, first.y, first.w, last.y + last.h - first.y),
+      rows: lc.p4Coords.length,
+      cols: 1,
+      startIndex: 1,
+      enabled: true
+    });
+  }
+
+  return blocks;
+}
+
+/**
+ * Compiles interactive CalibrationBlock[] into exact LearnedTemplateLayout consumed by gradeOMRSheet.
+ */
+export function buildLearnedLayoutFromBlocks(
+  blocks: CalibrationBlock[],
+  options: LearnTemplateOptions
+): LearnedTemplateLayout {
+  const activeBlocks = blocks.filter(b => b.enabled !== false);
+
+  // Exam code
+  const examBlock = activeBlocks.find(b => b.kind === 'examCode');
+  let examCodeCols: number[] = [62, 85, 108];
+  let examCodeYs: number[] = [242, 266, 290, 314, 338, 362, 386, 410, 434, 458];
+  if (examBlock) {
+    const cw = examBlock.w / Math.max(1, examBlock.cols);
+    const ch = examBlock.h / Math.max(1, examBlock.rows);
+    examCodeCols = Array.from({ length: examBlock.cols }, (_, c) =>
+      Math.round((examBlock.x + (c + 0.5) * cw) * 10) / 10
+    );
+    examCodeYs = Array.from({ length: examBlock.rows }, (_, r) =>
+      Math.round((examBlock.y + (r + 0.5) * ch) * 10) / 10
+    );
+  }
+
+  // SBD (empty array [] when disabled so grader skips SBD cleanly)
+  const sbdBlock = activeBlocks.find(b => b.kind === 'sbd');
+  let sbdCols: number[] = [];
+  let sbdYs: number[] = [242, 266, 290, 314, 338, 362, 386, 410, 434, 458];
+  if (sbdBlock) {
+    const cw = sbdBlock.w / Math.max(1, sbdBlock.cols);
+    const ch = sbdBlock.h / Math.max(1, sbdBlock.rows);
+    sbdCols = Array.from({ length: sbdBlock.cols }, (_, c) =>
+      Math.round((sbdBlock.x + (c + 0.5) * cw) * 10) / 10
+    );
+    sbdYs = Array.from({ length: sbdBlock.rows }, (_, r) =>
+      Math.round((sbdBlock.y + (r + 0.5) * ch) * 10) / 10
+    );
+  }
+
+  // Part I
+  const p1Blocks = activeBlocks
+    .filter(b => b.kind === 'p1')
+    .sort((a, b) => a.startIndex - b.startIndex);
+  const p1Coords: { q: number; options: { opt: string; x: number; y: number }[] }[] = [];
+  if (options.hasPart1 && options.p1Count > 0) {
+    for (const blk of p1Blocks) {
+      const cw = blk.w / Math.max(1, blk.cols);
+      const ch = blk.h / Math.max(1, blk.rows);
+      const colLabels = blk.colLabels || ['A', 'B', 'C', 'D'];
+      for (let r = 0; r < blk.rows; r++) {
+        const qNum = blk.startIndex + r;
+        if (qNum > options.p1Count) continue;
+        const cy = Math.round((blk.y + (r + 0.5) * ch) * 10) / 10;
+        p1Coords.push({
+          q: qNum,
+          options: colLabels.slice(0, blk.cols).map((opt, c) => ({
+            opt,
+            x: Math.round((blk.x + (c + 0.5) * cw) * 10) / 10,
+            y: cy
+          }))
+        });
+      }
+    }
+    p1Coords.sort((a, b) => a.q - b.q);
+  }
+
+  // Part II
+  const p2Blocks = activeBlocks
+    .filter(b => b.kind === 'p2')
+    .sort((a, b) => a.startIndex - b.startIndex);
+  const p2Coords: { q: number; subs: { sub: string; xd: number; xs: number; y: number }[] }[] = [];
+  if (options.hasPart2 && options.p2Count > 0) {
+    const subLabels = ['a', 'b', 'c', 'd'];
+    for (const blk of p2Blocks) {
+      if (blk.startIndex > options.p2Count) continue;
+      const cw = blk.w / 2;
+      const ch = blk.h / Math.max(1, blk.rows);
+      const xd = Math.round((blk.x + 0.5 * cw) * 10) / 10;
+      const xs = Math.round((blk.x + 1.5 * cw) * 10) / 10;
+      const subs = subLabels.slice(0, blk.rows).map((sub, r) => ({
         sub,
         xd,
         xs,
-        y: p2Ys[i]
+        y: Math.round((blk.y + (r + 0.5) * ch) * 10) / 10
       }));
-      p2Coords.push({ q, subs });
+      p2Coords.push({ q: blk.startIndex, subs });
     }
+    p2Coords.sort((a, b) => a.q - b.q);
   }
 
-  // Step 4: Calibrate Part III (Ghép nối)
+  // Part III
+  const p3Blocks = activeBlocks
+    .filter(b => b.kind === 'p3')
+    .sort((a, b) => a.startIndex - b.startIndex);
   const p3Coords: { item: number; options: { opt: string; x: number; y: number }[] }[] = [];
-  const p3Xs = [671, 694, 717, 740];
   if (options.hasPart3 && options.p3Count > 0) {
-    for (let q = 1; q <= Math.min(6, options.p3Count); q++) {
-      const rawY = 345 + (q - 1) * 26;
-      p3Coords.push({
-        item: q,
-        options: ['A', 'B', 'C', 'D'].map((opt, i) => ({
-          opt,
-          x: p3Xs[i],
-          y: rawY
-        }))
-      });
+    for (const blk of p3Blocks) {
+      const cw = blk.w / Math.max(1, blk.cols);
+      const ch = blk.h / Math.max(1, blk.rows);
+      const colLabels = blk.colLabels || ['A', 'B', 'C', 'D'];
+      for (let r = 0; r < blk.rows; r++) {
+        const itemNum = blk.startIndex + r;
+        if (itemNum > options.p3Count) continue;
+        const cy = Math.round((blk.y + (r + 0.5) * ch) * 10) / 10;
+        p3Coords.push({
+          item: itemNum,
+          options: colLabels.slice(0, blk.cols).map((opt, c) => ({
+            opt,
+            x: Math.round((blk.x + (c + 0.5) * cw) * 10) / 10,
+            y: cy
+          }))
+        });
+      }
     }
+    p3Coords.sort((a, b) => a.item - b.item);
   }
 
-  // Step 5: Calibrate Part IV (Điền khuyết)
+  // Part IV
   const p4Coords: { q: number; box: { x: number; y: number; w: number; h: number } }[] = [];
+  const p4BubbleCoords: { item: number; options: { opt: string; x: number; y: number }[] }[] = [];
   if (options.hasPart4 && options.p4Count > 0) {
-    for (let q = 1; q <= Math.min(6, options.p4Count); q++) {
-      p4Coords.push({
-        q,
-        box: { x: 790, y: 340 + (q - 1) * 28, w: 170, h: 22 }
-      });
+    const p4Mode = options.p4Mode === 'bubbles' ? 'bubbles' : 'text';
+    if (p4Mode === 'bubbles') {
+      const p4bBlocks = activeBlocks
+        .filter(b => b.kind === 'p4_bubbles')
+        .sort((a, b) => a.startIndex - b.startIndex);
+      for (const blk of p4bBlocks) {
+        const cw = blk.w / Math.max(1, blk.cols);
+        const ch = blk.h / Math.max(1, blk.rows);
+        const colLabels = blk.colLabels || ['A', 'B', 'C', 'D'];
+        for (let r = 0; r < blk.rows; r++) {
+          const itemNum = blk.startIndex + r;
+          if (itemNum > options.p4Count) continue;
+          const cy = Math.round((blk.y + (r + 0.5) * ch) * 10) / 10;
+          p4BubbleCoords.push({
+            item: itemNum,
+            options: colLabels.slice(0, blk.cols).map((opt, c) => ({
+              opt,
+              x: Math.round((blk.x + (c + 0.5) * cw) * 10) / 10,
+              y: cy
+            }))
+          });
+        }
+      }
+      p4BubbleCoords.sort((a, b) => a.item - b.item);
+    } else {
+      const p4tBlocks = activeBlocks
+        .filter(b => b.kind === 'p4_text')
+        .sort((a, b) => a.startIndex - b.startIndex);
+      for (const blk of p4tBlocks) {
+        const ch = blk.h / Math.max(1, blk.rows);
+        for (let r = 0; r < blk.rows; r++) {
+          const qNum = blk.startIndex + r;
+          if (qNum > options.p4Count) continue;
+          p4Coords.push({
+            q: qNum,
+            box: {
+              x: Math.round(blk.x + 2),
+              y: Math.round(blk.y + r * ch + 2),
+              w: Math.max(20, Math.round(blk.w - 4)),
+              h: Math.max(12, Math.round(ch - 4))
+            }
+          });
+        }
+      }
+      p4Coords.sort((a, b) => a.q - b.q);
     }
   }
 
-  const learnedConfig: LearnedTemplateLayout = {
+  return {
     canvasWidth: 1000,
     canvasHeight: 500,
     hasPart1: options.hasPart1,
     hasPart2: options.hasPart2,
     hasPart3: options.hasPart3,
     hasPart4: options.hasPart4,
-    p1Count: options.p1Count,
-    p2Count: options.p2Count,
-    p3Count: options.p3Count,
-    p4Count: options.p4Count,
+    p1Count: options.hasPart1 ? options.p1Count : 0,
+    p2Count: options.hasPart2 ? options.p2Count : 0,
+    p3Count: options.hasPart3 ? options.p3Count : 0,
+    p4Count: options.hasPart4 ? options.p4Count : 0,
     p1ScoreEach: options.p1ScoreEach,
     p2ScoreEach: options.p2ScoreEach,
     p2Mode: options.p2Mode,
     p3ScoreEach: options.p3ScoreEach,
     p4ScoreEach: options.p4ScoreEach,
+    p1RowsPerCol: options.p1RowsPerCol || 12,
+    p4Mode: options.p4Mode || 'text',
+    examCodeCols,
+    examCodeYs,
+    sbdCols,
+    sbdYs,
     p1Coords,
     p2Coords,
     p3Coords,
     p4Coords,
+    p4BubbleCoords,
+    calibrationBlocks: activeBlocks.map(b => ({ ...b })),
     learnedAt: new Date().toLocaleString('vi-VN')
   };
+}
 
-  // Step 6: Create Annotated Calibration Preview Canvas
+/**
+ * Inspects ink ring darkness on the canonical 1000x500 sheet around a block's expected bubble centers
+ * and snaps the block's position (and subtle width/height) cleanly onto printed circles.
+ */
+export function autoSnapBlockToPrintedBubbles(
+  canonicalCanvas: HTMLCanvasElement,
+  block: CalibrationBlock,
+  searchRadius = 14
+): { block: CalibrationBlock; movedPx: number } {
+  if (block.kind === 'p4_text') {
+    return { block, movedPx: 0 };
+  }
+  const ctx = canonicalCanvas.getContext('2d');
+  if (!ctx) return { block, movedPx: 0 };
+  const w = canonicalCanvas.width;
+  const h = canonicalCanvas.height;
+  const data = ctx.getImageData(0, 0, w, h).data;
+
+  // Build compact grayscale lookup once
+  const gray = new Uint8Array(w * h);
+  for (let i = 0, p = 0; i < gray.length; i++, p += 4) {
+    gray[i] = (data[p] * 77 + data[p + 1] * 150 + data[p + 2] * 29) >> 8;
+  }
+
+  const ringRadius = Math.max(4.5, Math.min(8.5, Math.min(block.w / block.cols, block.h / block.rows) * 0.34));
+  const ringSamples = 12;
+  const ringOffsets: [number, number][] = [];
+  const outerOffsets: [number, number][] = [];
+  for (let k = 0; k < ringSamples; k++) {
+    const ang = (k / ringSamples) * Math.PI * 2;
+    ringOffsets.push([Math.round(Math.cos(ang) * ringRadius), Math.round(Math.sin(ang) * ringRadius)]);
+    outerOffsets.push([
+      Math.round(Math.cos(ang) * (ringRadius + 3.2)),
+      Math.round(Math.sin(ang) * (ringRadius + 3.2))
+    ]);
+  }
+
+  const scoreCandidate = (bx: number, by: number, bw: number, bh: number): number => {
+    const cw = bw / Math.max(1, block.cols);
+    const ch = bh / Math.max(1, block.rows);
+    let total = 0;
+    let count = 0;
+
+    for (let r = 0; r < block.rows; r++) {
+      const cy = Math.round(by + (r + 0.5) * ch);
+      if (cy < 12 || cy >= h - 12) continue;
+      for (let c = 0; c < block.cols; c++) {
+        const cx = Math.round(bx + (c + 0.5) * cw);
+        if (cx < 12 || cx >= w - 12) continue;
+
+        let ringDark = 0;
+        let outerBright = 0;
+        for (let k = 0; k < ringSamples; k++) {
+          const rx = cx + ringOffsets[k][0];
+          const ry = cy + ringOffsets[k][1];
+          const ox = cx + outerOffsets[k][0];
+          const oy = cy + outerOffsets[k][1];
+          ringDark += 255 - gray[ry * w + rx];
+          outerBright += gray[oy * w + ox];
+        }
+        const centerDark = 255 - gray[cy * w + cx];
+        // Reward dark printed circle ring (hollow or filled) surrounded by clean paper margin
+        total += (ringDark / ringSamples) * 1.35 + (outerBright / ringSamples) * 0.35 + centerDark * 0.2;
+        count++;
+      }
+    }
+    return count > 0 ? total / count : -1e9;
+  };
+
+  let bestX = block.x;
+  let bestY = block.y;
+  let bestW = block.w;
+  let bestH = block.h;
+  let bestScore = scoreCandidate(block.x, block.y, block.w, block.h);
+
+  // Pass 1: coarse translation search (step 2)
+  for (let dy = -searchRadius; dy <= searchRadius; dy += 2) {
+    for (let dx = -searchRadius; dx <= searchRadius; dx += 2) {
+      const sc = scoreCandidate(block.x + dx, block.y + dy, block.w, block.h);
+      if (sc > bestScore) {
+        bestScore = sc;
+        bestX = block.x + dx;
+        bestY = block.y + dy;
+      }
+    }
+  }
+
+  // Pass 2: fine 1px translation around coarse optimum
+  const cx0 = bestX;
+  const cy0 = bestY;
+  for (let dy = -2; dy <= 2; dy++) {
+    for (let dx = -2; dx <= 2; dx++) {
+      const sc = scoreCandidate(cx0 + dx, cy0 + dy, bestW, bestH);
+      if (sc > bestScore) {
+        bestScore = sc;
+        bestX = cx0 + dx;
+        bestY = cy0 + dy;
+      }
+    }
+  }
+
+  // Pass 3: subtle width & height spacing refinement (±4px)
+  const fx0 = bestX;
+  const fy0 = bestY;
+  for (const dw of [-4, -2, 0, 2, 4]) {
+    for (const dh of [-4, -2, 0, 2, 4]) {
+      const candW = Math.max(24, block.w + dw);
+      const candH = Math.max(24, block.h + dh);
+      const candX = fx0 - dw / 2;
+      const candY = fy0 - dh / 2;
+      const sc = scoreCandidate(candX, candY, candW, candH);
+      if (sc > bestScore + 0.6) {
+        bestScore = sc;
+        bestX = candX;
+        bestY = candY;
+        bestW = candW;
+        bestH = candH;
+      }
+    }
+  }
+
+  const clamped = clampRectToCanvas(bestX, bestY, bestW, bestH);
+  const movedPx = Math.round(Math.hypot(clamped.x - block.x, clamped.y - block.y) * 10) / 10;
+  return {
+    block: { ...block, ...clamped },
+    movedPx
+  };
+}
+
+/**
+ * Learns and calibrates an uploaded template sheet according to 1000x500 canonical standard.
+ * Warps if 4 corner black markers are found; generates preview overlays for Parts I, II, III, IV.
+ */
+export function learnTemplateLayoutFromImage(
+  source: HTMLImageElement | HTMLCanvasElement,
+  options: LearnTemplateOptions
+): {
+  canonicalCanvas: HTMLCanvasElement;
+  canonicalDataUrl: string;
+  previewDataUrl: string;
+  learnedConfig: LearnedTemplateLayout;
+} {
+  const { canonicalCanvas, canonicalDataUrl } = prepareCanonicalTemplateImage(source);
+  const blocks = createDefaultCalibrationBlocks(options);
+  const learnedConfig = buildLearnedLayoutFromBlocks(blocks, options);
+
   const previewCanvas = document.createElement('canvas');
   previewCanvas.width = 1000;
   previewCanvas.height = 500;
   const pCtx = previewCanvas.getContext('2d')!;
   pCtx.drawImage(canonicalCanvas, 0, 0);
 
-  // Overlay corner markers
   pCtx.strokeStyle = '#22c55e';
   pCtx.lineWidth = 3;
   pCtx.strokeRect(10, 10, 20, 20);
@@ -3890,71 +4583,35 @@ export function learnTemplateLayoutFromImage(
   pCtx.strokeRect(10, 470, 20, 20);
   pCtx.strokeRect(970, 470, 20, 20);
 
-  // Overlay Mã Đề & SBD
-  pCtx.strokeStyle = '#3b82f6';
-  pCtx.lineWidth = 2;
-  pCtx.strokeRect(35, 185, 215, 280);
-  pCtx.font = 'bold 11px Inter, sans-serif';
-  pCtx.fillStyle = '#1d4ed8';
-  pCtx.fillText('✓ Nhận diện Mã Đề + SBD (6 cột)', 40, 180);
+  const colorMap: Record<string, string> = {
+    examCode: '#2563eb',
+    sbd: '#0284c7',
+    p1: '#4f46e5',
+    p2: '#9333ea',
+    p3: '#d97706',
+    p4_bubbles: '#059669',
+    p4_text: '#059669'
+  };
 
-  // Overlay Part I
-  if (options.hasPart1 && p1Coords.length > 0) {
-    pCtx.strokeStyle = '#4f46e5';
-    pCtx.lineWidth = 1.5;
-    p1Coords.forEach(c => {
-      c.options.forEach(opt => {
+  blocks.forEach(blk => {
+    const color = colorMap[blk.kind] || '#4f46e5';
+    pCtx.strokeStyle = color;
+    pCtx.lineWidth = 1.6;
+    pCtx.strokeRect(blk.x, blk.y, blk.w, blk.h);
+    if (blk.kind !== 'p4_text') {
+      const pts = getBlockBubbleCenters(blk);
+      pts.forEach(pt => {
         pCtx.beginPath();
-        pCtx.arc(opt.x, opt.y, 8, 0, Math.PI * 2);
+        pCtx.arc(pt.x, pt.y, 7, 0, Math.PI * 2);
         pCtx.stroke();
       });
-    });
-    pCtx.fillStyle = '#4338ca';
-    pCtx.fillText(`✓ Phần I: ${p1Coords.length} câu TN`, p1Coords[0].options[0].x - 10, 180);
-  }
-
-  // Overlay Part II
-  if (options.hasPart2 && p2Coords.length > 0) {
-    pCtx.strokeStyle = '#9333ea';
-    pCtx.lineWidth = 1.5;
-    p2Coords.forEach(c => {
-      c.subs.forEach(sub => {
-        pCtx.beginPath(); pCtx.arc(sub.xd, sub.y, 7.5, 0, Math.PI * 2); pCtx.stroke();
-        pCtx.beginPath(); pCtx.arc(sub.xs, sub.y, 7.5, 0, Math.PI * 2); pCtx.stroke();
-      });
-    });
-    pCtx.fillStyle = '#7e22ce';
-    pCtx.fillText(`✓ Phần II: ${p2Coords.length} câu Đ/S`, 670, 180);
-  }
-
-  // Overlay Part III
-  if (options.hasPart3 && p3Coords.length > 0) {
-    pCtx.strokeStyle = '#d97706';
-    pCtx.lineWidth = 1.5;
-    p3Coords.forEach(c => {
-      c.options.forEach(opt => {
-        pCtx.beginPath(); pCtx.arc(opt.x, opt.y, 7.5, 0, Math.PI * 2); pCtx.stroke();
-      });
-    });
-    pCtx.fillStyle = '#b45309';
-    pCtx.fillText(`✓ Phần III: ${p3Coords.length} cặp ghép nối`, 660, 320);
-  }
-
-  // Overlay Part IV
-  if (options.hasPart4 && p4Coords.length > 0) {
-    pCtx.strokeStyle = '#059669';
-    pCtx.lineWidth = 2;
-    p4Coords.forEach(c => {
-      pCtx.strokeRect(c.box.x, c.box.y, c.box.w, c.box.h);
-    });
-    pCtx.fillStyle = '#047857';
-    pCtx.fillText(`✓ Phần IV: ${p4Coords.length} câu điền khuyết`, 790, 320);
-  }
+    }
+  });
 
   return {
     canonicalCanvas,
-    canonicalDataUrl: canonicalCanvas.toDataURL('image/png'),
-    previewDataUrl: previewCanvas.toDataURL('image/jpeg', 0.9),
+    canonicalDataUrl,
+    previewDataUrl: previewCanvas.toDataURL('image/jpeg', 0.88),
     learnedConfig
   };
 }

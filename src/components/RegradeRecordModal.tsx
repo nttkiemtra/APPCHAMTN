@@ -945,14 +945,14 @@ export const RegradeRecordModal: React.FC<RegradeRecordModalProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 flex-shrink-0">
+          <div className="flex flex-wrap items-center gap-1.5 flex-shrink-0">
             {hasNavigation && (
               <div className="flex items-center gap-1 bg-white border border-slate-200 rounded-xl p-1 shadow-2xs">
                 <button
                   type="button"
                   onClick={() => void handleNavigate('prev')}
                   disabled={!onPrev}
-                  className="px-2 py-1 text-xs font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-35 disabled:hover:bg-transparent rounded-lg inline-flex items-center gap-1 transition"
+                  className="min-h-[36px] sm:min-h-0 px-2.5 sm:px-2 py-1 text-xs font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-35 disabled:hover:bg-transparent rounded-lg inline-flex items-center gap-1 transition"
                   title="Chuyển sang bài trước (phím ←)"
                 >
                   <ChevronLeft className="w-4 h-4" />
@@ -965,7 +965,7 @@ export const RegradeRecordModal: React.FC<RegradeRecordModalProps> = ({
                   type="button"
                   onClick={() => void handleNavigate('next')}
                   disabled={!onNext}
-                  className="px-2 py-1 text-xs font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-35 disabled:hover:bg-transparent rounded-lg inline-flex items-center gap-1 transition"
+                  className="min-h-[36px] sm:min-h-0 px-2.5 sm:px-2 py-1 text-xs font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-35 disabled:hover:bg-transparent rounded-lg inline-flex items-center gap-1 transition"
                   title="Chuyển sang bài kế tiếp (phím →)"
                 >
                   <span className="hidden sm:inline">{isVi ? 'Bài tiếp' : 'Next'}</span>
@@ -978,17 +978,17 @@ export const RegradeRecordModal: React.FC<RegradeRecordModalProps> = ({
               <button
                 type="button"
                 onClick={() => onRetakeRecord(record)}
-                className="px-2.5 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-xs font-bold rounded-xl inline-flex items-center gap-1 transition"
+                className="min-h-[40px] sm:min-h-[34px] px-3 sm:px-2.5 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-xs font-bold rounded-xl inline-flex items-center gap-1.5 transition"
                 title="Chụp hoặc tải lại ảnh bài này để chấm đè vào đúng vị trí"
               >
-                <Camera className="w-3.5 h-3.5" />
+                <Camera className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
                 <span className="hidden sm:inline">{isVi ? 'Chụp lại' : 'Retake'}</span>
               </button>
             )}
 
             <button
               onClick={onClose}
-              className="text-slate-400 hover:text-slate-700 p-1.5 rounded-lg transition"
+              className="w-10 h-10 sm:w-8 sm:h-8 flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 rounded-xl transition shrink-0"
               title="Đóng"
             >
               <X className="w-5 h-5" />
@@ -1065,7 +1065,7 @@ export const RegradeRecordModal: React.FC<RegradeRecordModalProps> = ({
                     setStudentName(e.target.value);
                     setHasChanges(true);
                   }}
-                  className="w-full bg-white border border-indigo-300 text-slate-800 text-xs font-bold px-2.5 py-1.5 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  className="w-full min-h-[40px] sm:min-h-[34px] bg-white border border-indigo-300 text-slate-800 text-xs font-bold px-2.5 py-1.5 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 />
               </div>
               <div className="col-span-6 sm:col-span-3">
@@ -1078,7 +1078,7 @@ export const RegradeRecordModal: React.FC<RegradeRecordModalProps> = ({
                     setHasChanges(true);
                   }}
                   placeholder="090123"
-                  className="w-full bg-white border border-indigo-300 text-slate-800 text-xs font-bold font-mono text-center px-2 py-1.5 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  className="w-full min-h-[40px] sm:min-h-[34px] bg-white border border-indigo-300 text-slate-800 text-xs font-bold font-mono text-center px-2 py-1.5 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 />
               </div>
               <div className="col-span-6 sm:col-span-2">
@@ -1090,7 +1090,7 @@ export const RegradeRecordModal: React.FC<RegradeRecordModalProps> = ({
                     setClassName(e.target.value);
                     setHasChanges(true);
                   }}
-                  className="w-full bg-white border border-indigo-300 text-slate-800 text-xs font-bold text-center px-2 py-1.5 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  className="w-full min-h-[40px] sm:min-h-[34px] bg-white border border-indigo-300 text-slate-800 text-xs font-bold text-center px-2 py-1.5 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 />
               </div>
               <div className="col-span-12 sm:col-span-2">
@@ -1102,7 +1102,7 @@ export const RegradeRecordModal: React.FC<RegradeRecordModalProps> = ({
                     setExamCode(nextCode);
                     applyAnswerKeyToCurrentChoices(nextCode);
                   }}
-                  className="w-full bg-white border border-indigo-300 text-slate-800 text-xs font-bold px-2 py-1.5 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  className="w-full min-h-[40px] sm:min-h-[34px] bg-white border border-indigo-300 text-slate-800 text-xs font-bold px-2 py-1.5 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 >
                   {examCodeOptions.map(code => (
                     <option key={code} value={code}>
@@ -1183,7 +1183,7 @@ export const RegradeRecordModal: React.FC<RegradeRecordModalProps> = ({
             </div>
 
             {/* Question List */}
-            <div className="flex-1 border border-slate-200 rounded-xl overflow-y-auto max-h-[380px] divide-y divide-slate-100 text-xs">
+            <div className="flex-1 border border-slate-200 rounded-xl lg:overflow-y-auto lg:max-h-[380px] divide-y divide-slate-100 text-xs">
               {/* Part I */}
               {p1Results.length > 0 && (
                 <>
@@ -1196,7 +1196,7 @@ export const RegradeRecordModal: React.FC<RegradeRecordModalProps> = ({
                     return (
                       <div
                         key={item.question}
-                        className={`px-3 py-2 flex flex-wrap items-center justify-between gap-1 ${
+                        className={`px-3 py-2 flex flex-wrap items-center justify-between gap-2 ${
                           isEdited ? 'bg-amber-50/70' : 'hover:bg-slate-50'
                         }`}
                       >
@@ -1220,13 +1220,13 @@ export const RegradeRecordModal: React.FC<RegradeRecordModalProps> = ({
                           )}
                         </div>
 
-                        <div className="flex items-center gap-1">
+                        <div className="flex items-center gap-1.5 sm:gap-1">
                           {['A', 'B', 'C', 'D'].map(opt => (
                             <button
                               key={opt}
                               type="button"
                               onClick={() => handleOverrideP1(item.question, opt)}
-                              className={`min-w-[28px] min-h-[28px] px-1.5 py-0.5 rounded text-[11px] font-bold transition ${
+                              className={`min-w-[38px] min-h-[38px] sm:min-w-[28px] sm:min-h-[28px] px-1.5 py-0.5 rounded-lg sm:rounded text-xs sm:text-[11px] font-bold transition ${
                                 item.chosen === opt
                                   ? 'bg-indigo-600 text-white shadow-sm'
                                   : 'bg-slate-100 hover:bg-slate-200 text-slate-600 border border-slate-200'
@@ -1238,7 +1238,7 @@ export const RegradeRecordModal: React.FC<RegradeRecordModalProps> = ({
                           <button
                             type="button"
                             onClick={() => handleOverrideP1(item.question, 'Chưa tô')}
-                            className={`min-w-[28px] min-h-[28px] px-1.5 py-0.5 rounded text-[11px] font-bold transition ${
+                            className={`min-w-[38px] min-h-[38px] sm:min-w-[28px] sm:min-h-[28px] px-1.5 py-0.5 rounded-lg sm:rounded text-xs sm:text-[11px] font-bold transition ${
                               item.chosen === 'Chưa tô'
                                 ? 'bg-slate-700 text-white'
                                 : 'bg-slate-100 hover:bg-slate-200 text-slate-500 border border-slate-200'
@@ -1262,7 +1262,7 @@ export const RegradeRecordModal: React.FC<RegradeRecordModalProps> = ({
                     <span>{scoreP2.toFixed(2)}đ</span>
                   </div>
                   {p2Results.map(item => (
-                    <div key={item.question} className="px-3 py-2 space-y-1">
+                    <div key={item.question} className="px-3 py-2 space-y-1.5">
                       <div className="flex items-center justify-between border-b border-slate-100 pb-1">
                         <span className="font-bold text-slate-800">Câu {item.question}:</span>
                         <span className="font-extrabold text-indigo-700">+{item.qScore.toFixed(2)}đ</span>
@@ -1274,7 +1274,7 @@ export const RegradeRecordModal: React.FC<RegradeRecordModalProps> = ({
                         return (
                           <div
                             key={sub}
-                            className={`flex items-center justify-between py-0.5 px-1 rounded ${
+                            className={`flex flex-wrap items-center justify-between gap-2 py-0.5 px-1 rounded ${
                               isEdited ? 'bg-amber-50' : ''
                             }`}
                           >
@@ -1284,13 +1284,13 @@ export const RegradeRecordModal: React.FC<RegradeRecordModalProps> = ({
                                 <span className="text-amber-700 font-semibold ml-1">(Đ/a: {d.correct})</span>
                               )}
                             </span>
-                            <div className="flex items-center gap-1">
+                            <div className="flex items-center gap-1.5 sm:gap-1">
                               {['Đ', 'S', '-'].map(val => (
                                 <button
                                   key={val}
                                   type="button"
                                   onClick={() => handleOverrideP2(item.question, sub, val)}
-                                  className={`min-w-[28px] min-h-[28px] px-2 py-0.5 rounded text-[11px] font-bold ${
+                                  className={`min-w-[38px] min-h-[38px] sm:min-w-[28px] sm:min-h-[28px] px-2 py-0.5 rounded-lg sm:rounded text-xs sm:text-[11px] font-bold ${
                                     d.chosen === val
                                       ? val === '-'
                                         ? 'bg-slate-700 text-white'
@@ -1336,13 +1336,13 @@ export const RegradeRecordModal: React.FC<RegradeRecordModalProps> = ({
                             {item.chosen} {item.isCorrect ? '✓' : `(Đ/a: ${item.correct})`}
                           </span>
                         </div>
-                        <div className="flex items-center gap-1">
+                        <div className="flex items-center gap-1.5 sm:gap-1">
                           {['A', 'B', 'C', 'D'].map(opt => (
                             <button
                               key={opt}
                               type="button"
                               onClick={() => handleOverrideP3(item.item, opt)}
-                              className={`min-w-[28px] min-h-[28px] px-1.5 py-0.5 rounded text-[11px] font-bold ${
+                              className={`min-w-[38px] min-h-[38px] sm:min-w-[28px] sm:min-h-[28px] px-1.5 py-0.5 rounded-lg sm:rounded text-xs sm:text-[11px] font-bold ${
                                 item.chosen === opt
                                   ? 'bg-indigo-600 text-white shadow-sm'
                                   : 'bg-slate-100 hover:bg-slate-200 text-slate-600 border border-slate-200'
@@ -1354,7 +1354,7 @@ export const RegradeRecordModal: React.FC<RegradeRecordModalProps> = ({
                           <button
                             type="button"
                             onClick={() => handleOverrideP3(item.item, 'Chưa tô')}
-                            className={`min-w-[28px] min-h-[28px] px-1.5 py-0.5 rounded text-[11px] font-bold ${
+                            className={`min-w-[38px] min-h-[38px] sm:min-w-[28px] sm:min-h-[28px] px-1.5 py-0.5 rounded-lg sm:rounded text-xs sm:text-[11px] font-bold ${
                               item.chosen === 'Chưa tô'
                                 ? 'bg-slate-700 text-white'
                                 : 'bg-slate-100 hover:bg-slate-200 text-slate-500 border border-slate-200'
@@ -1402,13 +1402,13 @@ export const RegradeRecordModal: React.FC<RegradeRecordModalProps> = ({
                                   {item.studentText || 'Chưa tô'} {item.isCorrect ? '✓' : `(Đ/a: ${item.correctText})`}
                                 </span>
                               </div>
-                              <div className="flex items-center gap-1">
+                              <div className="flex items-center gap-1.5 sm:gap-1">
                                 {['A', 'B', 'C', 'D'].map(opt => (
                                   <button
                                     key={opt}
                                     type="button"
                                     onClick={() => handleOverrideP4(item.question, { studentText: opt })}
-                                    className={`min-w-[28px] min-h-[28px] px-1.5 py-0.5 rounded text-[11px] font-bold ${
+                                    className={`min-w-[38px] min-h-[38px] sm:min-w-[28px] sm:min-h-[28px] px-1.5 py-0.5 rounded-lg sm:rounded text-xs sm:text-[11px] font-bold ${
                                       normStudent === opt
                                         ? 'bg-emerald-600 text-white shadow-sm'
                                         : 'bg-slate-100 hover:bg-slate-200 text-slate-600 border border-slate-200'
@@ -1420,7 +1420,7 @@ export const RegradeRecordModal: React.FC<RegradeRecordModalProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => handleOverrideP4(item.question, { studentText: 'Chưa tô' })}
-                                  className={`min-w-[28px] min-h-[28px] px-1.5 py-0.5 rounded text-[11px] font-bold ${
+                                  className={`min-w-[38px] min-h-[38px] sm:min-w-[28px] sm:min-h-[28px] px-1.5 py-0.5 rounded-lg sm:rounded text-xs sm:text-[11px] font-bold ${
                                     item.studentText === 'Chưa tô' || !item.studentText.trim()
                                       ? 'bg-slate-700 text-white'
                                       : 'bg-slate-100 hover:bg-slate-200 text-slate-500 border border-slate-200'
@@ -1438,15 +1438,15 @@ export const RegradeRecordModal: React.FC<RegradeRecordModalProps> = ({
                                   type="text"
                                   value={item.studentText}
                                   onChange={e => handleOverrideP4(item.question, { studentText: e.target.value })}
-                                  className="w-24 bg-white border border-slate-300 rounded px-2 py-1 text-xs font-bold"
+                                  className="w-24 min-h-[38px] sm:min-h-0 bg-white border border-slate-300 rounded px-2 py-1 text-xs font-bold"
                                 />
                                 <span className="text-[11px] text-slate-500">(Đ/a: {item.correctText})</span>
                               </div>
-                              <div className="flex items-center gap-1">
+                              <div className="flex items-center gap-1.5 sm:gap-1">
                                 <button
                                   type="button"
                                   onClick={() => handleOverrideP4(item.question, { forceIsCorrect: true })}
-                                  className={`min-h-[28px] px-2.5 py-0.5 rounded text-[11px] font-bold ${
+                                  className={`min-h-[38px] sm:min-h-[28px] px-3 sm:px-2.5 py-0.5 rounded-lg sm:rounded text-xs sm:text-[11px] font-bold ${
                                     item.isCorrect
                                       ? 'bg-emerald-600 text-white'
                                       : 'bg-slate-100 text-slate-600 border border-slate-200'
@@ -1457,7 +1457,7 @@ export const RegradeRecordModal: React.FC<RegradeRecordModalProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => handleOverrideP4(item.question, { forceIsCorrect: false })}
-                                  className={`min-h-[28px] px-2.5 py-0.5 rounded text-[11px] font-bold ${
+                                  className={`min-h-[38px] sm:min-h-[28px] px-3 sm:px-2.5 py-0.5 rounded-lg sm:rounded text-xs sm:text-[11px] font-bold ${
                                     !item.isCorrect
                                       ? 'bg-rose-600 text-white'
                                       : 'bg-slate-100 text-slate-600 border border-slate-200'
@@ -1479,25 +1479,25 @@ export const RegradeRecordModal: React.FC<RegradeRecordModalProps> = ({
         </div>
 
         {/* FOOTER */}
-        <div className="px-4 sm:px-6 py-3 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 flex-wrap">
+        <div className="px-4 sm:px-6 py-3 border-t border-slate-200 bg-slate-50 flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center justify-between gap-2">
+          <div className="flex items-center justify-between sm:justify-start gap-2 flex-wrap">
             <button
               type="button"
               onClick={handleReset}
               disabled={!hasChanges}
-              className="px-3 py-2 bg-white hover:bg-slate-100 disabled:opacity-40 text-slate-700 border border-slate-300 text-xs font-semibold rounded-xl flex items-center gap-1.5 transition"
+              className="min-h-[40px] sm:min-h-[36px] px-3 py-2 bg-white hover:bg-slate-100 disabled:opacity-40 text-slate-700 border border-slate-300 text-xs font-semibold rounded-xl flex items-center gap-1.5 transition"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               <span>Khôi phục ban đầu</span>
             </button>
 
             {hasNavigation && (
-              <div className="flex items-center gap-1 sm:hidden">
+              <div className="flex items-center gap-1.5 sm:hidden">
                 <button
                   type="button"
                   onClick={() => void handleNavigate('prev')}
                   disabled={!onPrev}
-                  className="px-2.5 py-2 bg-white hover:bg-slate-100 disabled:opacity-35 text-slate-700 border border-slate-300 text-xs font-bold rounded-xl inline-flex items-center gap-1"
+                  className="min-h-[40px] px-3 py-2 bg-white hover:bg-slate-100 disabled:opacity-35 text-slate-700 border border-slate-300 text-xs font-bold rounded-xl inline-flex items-center gap-1"
                 >
                   <ChevronLeft className="w-3.5 h-3.5" />
                   <span>Trước</span>
@@ -1506,7 +1506,7 @@ export const RegradeRecordModal: React.FC<RegradeRecordModalProps> = ({
                   type="button"
                   onClick={() => void handleNavigate('next')}
                   disabled={!onNext}
-                  className="px-2.5 py-2 bg-white hover:bg-slate-100 disabled:opacity-35 text-slate-700 border border-slate-300 text-xs font-bold rounded-xl inline-flex items-center gap-1"
+                  className="min-h-[40px] px-3 py-2 bg-white hover:bg-slate-100 disabled:opacity-35 text-slate-700 border border-slate-300 text-xs font-bold rounded-xl inline-flex items-center gap-1"
                 >
                   <span>Tiếp</span>
                   <ChevronRight className="w-3.5 h-3.5" />
@@ -1515,31 +1515,31 @@ export const RegradeRecordModal: React.FC<RegradeRecordModalProps> = ({
             )}
           </div>
 
-          <div className="flex items-center gap-2 flex-wrap">
+          <div className="grid grid-cols-2 sm:flex items-center gap-2 sm:flex-wrap">
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 text-xs font-semibold rounded-xl transition"
+              className="min-h-[42px] sm:min-h-[36px] px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 text-xs font-semibold rounded-xl transition"
             >
               Hủy
             </button>
             <button
               type="button"
               onClick={handleSave}
-              className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl shadow-sm transition flex items-center gap-1.5"
+              className="min-h-[42px] sm:min-h-[36px] px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl shadow-sm transition flex items-center justify-center gap-1.5"
             >
-              <Save className="w-4 h-4" />
-              <span>Lưu Kết Quả Chấm Lại</span>
+              <Save className="w-4 h-4 shrink-0" />
+              <span>Lưu Kết Quả</span>
             </button>
             {onNext && (
               <button
                 type="button"
                 onClick={handleSaveAndNext}
-                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl shadow-sm transition flex items-center gap-1.5"
+                className="col-span-2 sm:col-span-1 min-h-[44px] sm:min-h-[36px] px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl shadow-sm transition flex items-center justify-center gap-1.5"
               >
-                <Save className="w-4 h-4" />
+                <Save className="w-4 h-4 shrink-0" />
                 <span>Lưu &amp; Bài tiếp</span>
-                <ChevronRight className="w-4 h-4" />
+                <ChevronRight className="w-4 h-4 shrink-0" />
               </button>
             )}
           </div>

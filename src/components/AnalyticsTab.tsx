@@ -259,12 +259,12 @@ export const AnalyticsTab: React.FC<AnalyticsTabProps> = ({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
+        <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 w-full md:w-auto">
           {availableClasses.length > 0 && (
             <select
               value={effectiveSelectedClass}
               onChange={e => setSelectedClass(e.target.value)}
-              className="text-xs font-bold px-3 py-2 rounded-xl border border-slate-300 bg-slate-50 text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500 max-w-full truncate"
+              className="w-full sm:w-auto min-h-[42px] sm:min-h-[38px] text-xs font-bold px-3 py-2 rounded-xl border border-slate-300 bg-slate-50 text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500 max-w-full truncate"
             >
               <option value="ALL">Tất cả lớp trong đợt ({allSessionRecords.length} bài)</option>
               {availableClasses.map(cls => {
@@ -281,7 +281,7 @@ export const AnalyticsTab: React.FC<AnalyticsTabProps> = ({
           <button
             onClick={runAiAnalysis}
             disabled={isAnalyzing || total === 0}
-            className="px-4 py-2.5 bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-700 hover:to-violet-700 disabled:opacity-50 text-white font-extrabold rounded-xl text-xs shadow-md transition flex items-center gap-2 flex-shrink-0 whitespace-nowrap"
+            className="w-full sm:w-auto min-h-[44px] sm:min-h-[38px] px-4 py-2.5 bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-700 hover:to-violet-700 disabled:opacity-50 text-white font-extrabold rounded-xl text-xs shadow-md transition flex items-center justify-center gap-2 flex-shrink-0 whitespace-nowrap"
           >
             {isAnalyzing ? (
               <RefreshCw className="w-4 h-4 animate-spin" />

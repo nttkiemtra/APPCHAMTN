@@ -266,14 +266,14 @@ export const StudentScorecardModal: React.FC<StudentScorecardModalProps> = ({
           </div>
           <button
             onClick={onClose}
-            className="text-slate-400 hover:text-slate-600 p-1.5 rounded-lg transition"
+            className="w-10 h-10 sm:w-8 sm:h-8 flex items-center justify-center text-slate-400 hover:text-slate-600 hover:bg-slate-200/70 rounded-xl transition shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* PRINTABLE SCORECARD BODY */}
-        <div className="p-5 overflow-y-auto space-y-4 flex-1 text-xs">
+        <div className="p-4 sm:p-5 overflow-y-auto space-y-4 flex-1 text-xs">
           {/* School Header Banner */}
           <div className="text-center border-b border-indigo-100 pb-3 space-y-1">
             <span className="text-[11px] font-bold tracking-wider text-indigo-900 uppercase">
@@ -332,40 +332,42 @@ export const StudentScorecardModal: React.FC<StudentScorecardModalProps> = ({
                   <span>Phần I: Trắc nghiệm ({record.breakdownP1.length} câu)</span>
                   <span>+{record.scoreP1.toFixed(2)}đ</span>
                 </div>
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-50 text-slate-700 font-bold border-b border-slate-200 text-[11px]">
-                    <tr>
-                      <th className="py-2 px-2.5">Câu</th>
-                      <th className="py-2 px-2.5">Đáp án của em</th>
-                      <th className="py-2 px-2.5">Đáp án đúng</th>
-                      <th className="py-2 px-2.5">Kết quả</th>
-                      <th className="py-2 px-2.5 text-right">Điểm</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {record.breakdownP1.map(p => (
-                      <tr key={p.question} className="hover:bg-slate-50">
-                        <td className="py-1.5 px-2.5 font-bold">Câu {p.question}</td>
-                        <td className="py-1.5 px-2.5 font-bold">{p.chosen}</td>
-                        <td className="py-1.5 px-2.5 text-slate-500">{p.correct}</td>
-                        <td className="py-1.5 px-2.5">
-                          {p.isCorrect ? (
-                            <span className="text-emerald-600 font-bold flex items-center gap-1">
-                              <CheckCircle2 className="w-3.5 h-3.5" /> Đúng
-                            </span>
-                          ) : (
-                            <span className="text-rose-600 font-bold flex items-center gap-1">
-                              <XCircle className="w-3.5 h-3.5" /> Sai
-                            </span>
-                          )}
-                        </td>
-                        <td className="py-1.5 px-2.5 text-right font-bold">
-                          +{p.points.toFixed(2)}đ
-                        </td>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs min-w-[320px]">
+                    <thead className="bg-slate-50 text-slate-700 font-bold border-b border-slate-200 text-[11px]">
+                      <tr>
+                        <th className="py-2 px-2.5">Câu</th>
+                        <th className="py-2 px-2.5">Đáp án của em</th>
+                        <th className="py-2 px-2.5">Đáp án đúng</th>
+                        <th className="py-2 px-2.5">Kết quả</th>
+                        <th className="py-2 px-2.5 text-right">Điểm</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {record.breakdownP1.map(p => (
+                        <tr key={p.question} className="hover:bg-slate-50">
+                          <td className="py-1.5 px-2.5 font-bold whitespace-nowrap">Câu {p.question}</td>
+                          <td className="py-1.5 px-2.5 font-bold">{p.chosen}</td>
+                          <td className="py-1.5 px-2.5 text-slate-500">{p.correct}</td>
+                          <td className="py-1.5 px-2.5 whitespace-nowrap">
+                            {p.isCorrect ? (
+                              <span className="text-emerald-600 font-bold flex items-center gap-1">
+                                <CheckCircle2 className="w-3.5 h-3.5" /> Đúng
+                              </span>
+                            ) : (
+                              <span className="text-rose-600 font-bold flex items-center gap-1">
+                                <XCircle className="w-3.5 h-3.5" /> Sai
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-1.5 px-2.5 text-right font-bold whitespace-nowrap">
+                            +{p.points.toFixed(2)}đ
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             )}
 
@@ -380,7 +382,7 @@ export const StudentScorecardModal: React.FC<StudentScorecardModalProps> = ({
                   {record.breakdownP2.map(p => (
                     <div key={p.question} className="bg-slate-50 p-2 rounded-lg border border-slate-200 text-xs flex flex-wrap items-center justify-between gap-2">
                       <span className="font-bold text-slate-800">Câu {p.question}:</span>
-                      <div className="flex gap-2">
+                      <div className="flex flex-wrap gap-1.5 sm:gap-2">
                         {['a', 'b', 'c', 'd'].map(sub => {
                           const it = p.subDetails?.[sub];
                           if (!it) return null;
@@ -405,34 +407,36 @@ export const StudentScorecardModal: React.FC<StudentScorecardModalProps> = ({
                   <span>Phần III: Ghép nối ({record.breakdownP3.length} cặp)</span>
                   <span>+{record.scoreP3?.toFixed(2) || '0.00'}đ</span>
                 </div>
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-50 text-slate-700 font-bold border-b border-slate-200 text-[11px]">
-                    <tr>
-                      <th className="py-1.5 px-2.5">Cặp</th>
-                      <th className="py-1.5 px-2.5">Học sinh chọn</th>
-                      <th className="py-1.5 px-2.5">Khóa chuẩn</th>
-                      <th className="py-1.5 px-2.5">Kết quả</th>
-                      <th className="py-1.5 px-2.5 text-right">Điểm</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {record.breakdownP3.map(p => (
-                      <tr key={p.item} className="hover:bg-slate-50">
-                        <td className="py-1.5 px-2.5 font-bold">Cặp {p.item}-</td>
-                        <td className="py-1.5 px-2.5 font-bold">{p.chosen}</td>
-                        <td className="py-1.5 px-2.5 text-slate-500">{p.correct}</td>
-                        <td className="py-1.5 px-2.5">
-                          {p.isCorrect ? (
-                            <span className="text-emerald-600 font-bold">✓ Đúng</span>
-                          ) : (
-                            <span className="text-rose-600 font-bold">✗ Sai</span>
-                          )}
-                        </td>
-                        <td className="py-1.5 px-2.5 text-right font-bold">+{p.points.toFixed(2)}đ</td>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs min-w-[320px]">
+                    <thead className="bg-slate-50 text-slate-700 font-bold border-b border-slate-200 text-[11px]">
+                      <tr>
+                        <th className="py-1.5 px-2.5">Cặp</th>
+                        <th className="py-1.5 px-2.5">Học sinh chọn</th>
+                        <th className="py-1.5 px-2.5">Khóa chuẩn</th>
+                        <th className="py-1.5 px-2.5">Kết quả</th>
+                        <th className="py-1.5 px-2.5 text-right">Điểm</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {record.breakdownP3.map(p => (
+                        <tr key={p.item} className="hover:bg-slate-50">
+                          <td className="py-1.5 px-2.5 font-bold whitespace-nowrap">Cặp {p.item}-</td>
+                          <td className="py-1.5 px-2.5 font-bold">{p.chosen}</td>
+                          <td className="py-1.5 px-2.5 text-slate-500">{p.correct}</td>
+                          <td className="py-1.5 px-2.5 whitespace-nowrap">
+                            {p.isCorrect ? (
+                              <span className="text-emerald-600 font-bold">✓ Đúng</span>
+                            ) : (
+                              <span className="text-rose-600 font-bold">✗ Sai</span>
+                            )}
+                          </td>
+                          <td className="py-1.5 px-2.5 text-right font-bold whitespace-nowrap">+{p.points.toFixed(2)}đ</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             )}
 
@@ -443,51 +447,53 @@ export const StudentScorecardModal: React.FC<StudentScorecardModalProps> = ({
                   <span>Phần IV: Điền khuyết / Trả lời ngắn ({record.breakdownP4.length} câu)</span>
                   <span>+{record.scoreP4?.toFixed(2) || '0.00'}đ</span>
                 </div>
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-50 text-slate-700 font-bold border-b border-slate-200 text-[11px]">
-                    <tr>
-                      <th className="py-1.5 px-2.5">Câu</th>
-                      <th className="py-1.5 px-2.5">Câu trả lời</th>
-                      <th className="py-1.5 px-2.5">Từ khóa chuẩn</th>
-                      <th className="py-1.5 px-2.5">Kết quả</th>
-                      <th className="py-1.5 px-2.5 text-right">Điểm</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {record.breakdownP4.map(p => (
-                      <tr key={p.question} className="hover:bg-slate-50">
-                        <td className="py-1.5 px-2.5 font-bold">Câu {p.question}</td>
-                        <td className="py-1.5 px-2.5 font-bold">{p.studentText}</td>
-                        <td className="py-1.5 px-2.5 text-slate-500">{p.correctText}</td>
-                        <td className="py-1.5 px-2.5">
-                          {p.isCorrect ? (
-                            <span className="text-emerald-600 font-bold">✓ Đúng</span>
-                          ) : (
-                            <span className="text-rose-600 font-bold">✗ Sai</span>
-                          )}
-                        </td>
-                        <td className="py-1.5 px-2.5 text-right font-bold">+{p.points.toFixed(2)}đ</td>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs min-w-[320px]">
+                    <thead className="bg-slate-50 text-slate-700 font-bold border-b border-slate-200 text-[11px]">
+                      <tr>
+                        <th className="py-1.5 px-2.5">Câu</th>
+                        <th className="py-1.5 px-2.5">Câu trả lời</th>
+                        <th className="py-1.5 px-2.5">Từ khóa chuẩn</th>
+                        <th className="py-1.5 px-2.5">Kết quả</th>
+                        <th className="py-1.5 px-2.5 text-right">Điểm</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {record.breakdownP4.map(p => (
+                        <tr key={p.question} className="hover:bg-slate-50">
+                          <td className="py-1.5 px-2.5 font-bold whitespace-nowrap">Câu {p.question}</td>
+                          <td className="py-1.5 px-2.5 font-bold">{p.studentText}</td>
+                          <td className="py-1.5 px-2.5 text-slate-500">{p.correctText}</td>
+                          <td className="py-1.5 px-2.5 whitespace-nowrap">
+                            {p.isCorrect ? (
+                              <span className="text-emerald-600 font-bold">✓ Đúng</span>
+                            ) : (
+                              <span className="text-rose-600 font-bold">✗ Sai</span>
+                            )}
+                          </td>
+                          <td className="py-1.5 px-2.5 text-right font-bold whitespace-nowrap">+{p.points.toFixed(2)}đ</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             )}
           </div>
 
           {/* GEMINI AI PERSONALIZED PEDAGOGICAL FEEDBACK */}
           <div className="p-4 bg-gradient-to-r from-violet-50 to-indigo-50 border border-violet-200 rounded-xl space-y-2.5">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 font-bold text-violet-900">
-                <Sparkles className="w-4 h-4 text-violet-600" />
-                <span>Nhận Xét Sư Phạm & Lời Khuyên Từ Gemini AI</span>
+                <Sparkles className="w-4 h-4 text-violet-600 shrink-0" />
+                <span>Nhận Xét Sư Phạm &amp; Lời Khuyên Từ Gemini AI</span>
               </div>
               <button
                 onClick={handleGenerateAiFeedback}
                 disabled={isLoadingAi}
-                className="px-2.5 py-1 bg-violet-600 hover:bg-violet-700 text-white font-bold rounded-lg text-[11px] shadow-sm transition flex items-center gap-1"
+                className="w-full sm:w-auto min-h-[40px] sm:min-h-[32px] px-3 sm:px-2.5 py-1.5 sm:py-1 bg-violet-600 hover:bg-violet-700 text-white font-bold rounded-xl sm:rounded-lg text-xs sm:text-[11px] shadow-sm transition flex items-center justify-center gap-1.5"
               >
-                {isLoadingAi ? <RefreshCw className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
+                {isLoadingAi ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
                 <span>{isLoadingAi ? 'Đang tạo...' : 'Tạo Nhận Xét AI'}</span>
               </button>
             </div>
@@ -510,7 +516,7 @@ export const StudentScorecardModal: React.FC<StudentScorecardModalProps> = ({
         </div>
 
         {/* MODAL ACTIONS */}
-        <div className="print-hide px-5 py-3 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
+        <div className="print-hide px-4 sm:px-5 py-3 border-t border-slate-200 bg-slate-50 flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center justify-between gap-2">
           <div className="text-[11px] text-slate-500">
             {driveLink && (
               <a
@@ -524,22 +530,22 @@ export const StudentScorecardModal: React.FC<StudentScorecardModalProps> = ({
             )}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="grid grid-cols-2 sm:flex items-center gap-2">
             <button
               onClick={handlePrint}
-              className="px-3.5 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 text-xs font-bold rounded-xl transition flex items-center gap-1.5"
+              className="min-h-[42px] sm:min-h-[36px] px-3.5 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 text-xs font-bold rounded-xl transition flex items-center justify-center gap-1.5"
             >
-              <Printer className="w-4 h-4" />
+              <Printer className="w-4 h-4 shrink-0" />
               <span>In Phiếu Điểm</span>
             </button>
 
             <button
               onClick={handleSaveToDrive}
               disabled={isSavingToDrive}
-              className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold rounded-xl shadow-sm transition flex items-center gap-1.5"
+              className="min-h-[42px] sm:min-h-[36px] px-3.5 sm:px-4 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold rounded-xl shadow-sm transition flex items-center justify-center gap-1.5"
             >
-              <HardDrive className="w-4 h-4 text-emerald-300" />
-              <span>{isSavingToDrive ? 'Đang tải lên Drive...' : 'Lưu Lên Google Drive'}</span>
+              <HardDrive className="w-4 h-4 text-emerald-300 shrink-0" />
+              <span>{isSavingToDrive ? 'Đang tải...' : 'Lưu Google Drive'}</span>
             </button>
           </div>
         </div>

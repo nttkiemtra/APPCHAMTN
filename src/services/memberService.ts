@@ -94,8 +94,14 @@ export function emailToDocId(email: string): string {
   return email.trim().toLowerCase().replace(/[^a-zA-Z0-9]/g, '_');
 }
 
+function getMemberCacheKey(email?: string | null): string | null {
+  const clean = (email || '').trim().toLowerCase();
+  if (!clean) return null;
+  return `${LOCAL_STORAGE_MEMBERS_KEY}_${emailToDocId(clean)}`;
+}
+
 /**
- * Fetches members from Firestore collection /members with localStorage cache fallback
+ * Fetches members from Firestore collection /members with per-Gmail localStorage cache fallback
  */
 export async function fetchMembersFromCloud(): Promise<AppMember[]> {
   const path = 'members';
@@ -106,9 +112,10 @@ export async function fetchMembersFromCloud(): Promise<AppMember[]> {
     return [...DEFAULT_MEMBERS];
   }
 
+  const scopedCacheKey = getMemberCacheKey(signedInEmail);
   let membersList: AppMember[] = [];
   try {
-    const cached = localStorage.getItem(LOCAL_STORAGE_MEMBERS_KEY);
+    const cached = scopedCacheKey ? localStorage.getItem(scopedCacheKey) : null;
     if (cached) {
       membersList = JSON.parse(cached);
     }
@@ -163,9 +170,12 @@ export async function fetchMembersFromCloud(): Promise<AppMember[]> {
     membersList.unshift(DEFAULT_MEMBERS[0]);
   }
 
-  // Update localStorage cache only for root admin or matched cloud list
+  // Update per-Gmail localStorage cache and remove any legacy unscoped cache
   try {
-    localStorage.setItem(LOCAL_STORAGE_MEMBERS_KEY, JSON.stringify(membersList));
+    if (scopedCacheKey) {
+      localStorage.setItem(scopedCacheKey, JSON.stringify(membersList));
+    }
+    localStorage.removeItem(LOCAL_STORAGE_MEMBERS_KEY);
   } catch (e) {
     console.warn(e);
   }
@@ -174,7 +184,7 @@ export async function fetchMembersFromCloud(): Promise<AppMember[]> {
 }
 
 /**
- * Saves or updates a member in Cloud Firestore & localStorage
+ * Saves or updates a member in Cloud Firestore & per-Gmail localStorage cache
  */
 export async function saveMemberToCloud(member: AppMember): Promise<void> {
   const cleanMember: Record<string, any> = {
@@ -203,9 +213,11 @@ export async function saveMemberToCloud(member: AppMember): Promise<void> {
     }
   }
 
-  // Update local cache only after Cloud write succeeds (or when offline/unauthenticated)
+  // Update per-Gmail local cache only after Cloud write succeeds
+  const scopedCacheKey = getMemberCacheKey(auth.currentUser?.email);
+  if (!scopedCacheKey) return;
   try {
-    const cached = localStorage.getItem(LOCAL_STORAGE_MEMBERS_KEY);
+    const cached = localStorage.getItem(scopedCacheKey);
     let list: AppMember[] = cached ? JSON.parse(cached) : [...DEFAULT_MEMBERS];
     const idx = list.findIndex(m => m.id === member.id || m.email.toLowerCase() === member.email.toLowerCase());
     if (idx >= 0) {
@@ -213,14 +225,14 @@ export async function saveMemberToCloud(member: AppMember): Promise<void> {
     } else {
       list.push(cleanMember as AppMember);
     }
-    localStorage.setItem(LOCAL_STORAGE_MEMBERS_KEY, JSON.stringify(list));
+    localStorage.setItem(scopedCacheKey, JSON.stringify(list));
   } catch (e) {
     console.warn(e);
   }
 }
 
 /**
- * Deletes a member from Cloud Firestore & localStorage
+ * Deletes a member from Cloud Firestore & per-Gmail localStorage cache
  */
 export async function deleteMemberFromCloud(memberId: string, memberEmail: string): Promise<boolean> {
   if (memberEmail.toLowerCase() === ROOT_ADMIN_EMAIL) {
@@ -243,16 +255,19 @@ export async function deleteMemberFromCloud(memberId: string, memberEmail: strin
     }
   }
 
-  // Update local cache
-  try {
-    const cached = localStorage.getItem(LOCAL_STORAGE_MEMBERS_KEY);
-    if (cached) {
-      const list: AppMember[] = JSON.parse(cached);
-      const filtered = list.filter(m => m.id !== memberId && m.email.toLowerCase() !== memberEmail.toLowerCase());
-      localStorage.setItem(LOCAL_STORAGE_MEMBERS_KEY, JSON.stringify(filtered));
+  // Update per-Gmail local cache
+  const scopedCacheKey = getMemberCacheKey(auth.currentUser?.email);
+  if (scopedCacheKey) {
+    try {
+      const cached = localStorage.getItem(scopedCacheKey);
+      if (cached) {
+        const list: AppMember[] = JSON.parse(cached);
+        const filtered = list.filter(m => m.id !== memberId && m.email.toLowerCase() !== memberEmail.toLowerCase());
+        localStorage.setItem(scopedCacheKey, JSON.stringify(filtered));
+      }
+    } catch (e) {
+      console.warn(e);
     }
-  } catch (e) {
-    console.warn(e);
   }
 
   return true;

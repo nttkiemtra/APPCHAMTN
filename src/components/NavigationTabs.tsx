@@ -73,14 +73,14 @@ export const NavigationTabs: React.FC<NavigationTabsProps> = ({
   return (
     <div className="bg-slate-900 border-b border-slate-800 overflow-x-auto no-scrollbar">
       <div className="max-w-7xl mx-auto px-2 sm:px-6">
-        <nav className="flex space-x-1.5 sm:space-x-2 text-xs font-semibold whitespace-nowrap py-1.5 lg:py-1">
+        <nav className="flex gap-2 text-xs font-semibold whitespace-nowrap py-1.5 lg:py-1">
           {tabItems.map(tab => {
             const isActive = currentTab === tab.id;
             return (
               <button
                 key={tab.id}
                 onClick={() => onTabChange(tab.id)}
-                className={`min-h-[36px] lg:min-h-[30px] py-1.5 lg:py-1 px-2.5 sm:px-3 rounded-lg sm:rounded-xl transition flex items-center gap-1.5 shrink-0 ${
+                className={`min-h-[42px] lg:min-h-[30px] py-1.5 lg:py-1 px-3 rounded-xl transition flex items-center gap-1.5 shrink-0 ${
                   isActive
                     ? 'bg-indigo-600 text-white shadow-sm ring-1 ring-indigo-400'
                     : 'text-slate-300 hover:text-white hover:bg-slate-800/80'

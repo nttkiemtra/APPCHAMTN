@@ -20,7 +20,7 @@ import {
   Language,
   UserProfile
 } from '../types';
-import { testConnection } from '../services/firebase';
+import { testDriveSyncConnection } from '../services/drive';
 import { appAlert, appConfirm, appToast } from '../services/dialogService';
 
 interface SecurityTabProps {
@@ -53,6 +53,7 @@ interface SecurityTabProps {
     totalCloudRecords: number;
     queuedDriveImages: number;
     driveWarning?: string;
+    migratedFromLegacyFirestore?: boolean;
   } | null>;
   onOpenHistory?: () => void;
   onRequireAuth?: () => void;
@@ -77,7 +78,7 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
   const [pinInput, setPinInput] = useState(userProfile?.twoFactorPin || '1234');
   const [is2FaEnabled, setIs2FaEnabled] = useState(userProfile?.twoFactorEnabled || false);
   const [isTestingCloud, setIsTestingCloud] = useState(false);
-  const [cloudStatus, setCloudStatus] = useState<string | null>(null);
+  const [cloudStatus, setCloudStatus] = useState<{ state: 'connected' | 'offline' | 'warning'; message: string } | null>(null);
   const [isSyncingAll, setIsSyncingAll] = useState(false);
   const [isRestoringCloud, setIsRestoringCloud] = useState(false);
   const [syncProgressInfo, setSyncProgressInfo] = useState<CloudSyncProgressInfo | null>(null);
@@ -118,11 +119,38 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
   };
 
   const handleTestCloudConnection = async () => {
+    if (!userProfile || !canGrade) {
+      onRequireAuth?.();
+      return;
+    }
     setIsTestingCloud(true);
     setCloudStatus(null);
-    const ok = await testConnection();
+    const res = await testDriveSyncConnection(true);
     setIsTestingCloud(false);
-    setCloudStatus(ok ? 'connected' : 'offline');
+    if (res.ok) {
+      setCloudStatus({
+        state: 'connected',
+        message: isVi
+          ? `Kết nối thành công tới Google Drive (${res.email || userProfile.email})!`
+          : `Connected to Google Drive (${res.email || userProfile.email})!`
+      });
+    } else if (res.offline) {
+      setCloudStatus({
+        state: 'offline',
+        message: isVi
+          ? 'Đang ở chế độ Offline. Dữ liệu vẫn được lưu an toàn trong máy.'
+          : 'Offline mode. Your data remains safely stored on this device.'
+      });
+    } else {
+      setCloudStatus({
+        state: 'warning',
+        message:
+          res.message ||
+          (isVi
+            ? 'Chưa kết nối được Google Drive. Hãy thử lại và bấm Cho phép truy cập Drive.'
+            : 'Could not connect to Google Drive.')
+      });
+    }
   };
 
   const handleSyncToFirestore = async () => {
@@ -137,7 +165,7 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
       phase: 'sessions',
       current: 0,
       total: 1,
-      message: 'Đang kiểm tra dữ liệu và ảnh bài thi cần đồng bộ...'
+      message: 'Đang kiểm tra đợt chấm, điểm số và ảnh bài thi cần đồng bộ lên Google Drive...'
     });
 
     try {
@@ -147,35 +175,24 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
       if (result.alreadyUpToDate) {
         appToast(
           isVi
-            ? 'Tất cả đợt chấm, điểm số và ảnh bài thi đã được đồng bộ mới nhất trên Cloud & Google Drive!'
-            : 'All sessions, scores, and exam images are already up to date!',
+            ? 'Toàn bộ đợt chấm, đáp án, điểm số và ảnh bài thi đã được đồng bộ mới nhất trên Google Drive!'
+            : 'All sessions, scores, and exam images are already up to date on Google Drive!',
           'info'
         );
-      } else if (result.driveWarning) {
-        const hasCloudChanges =
-          result.syncedSessions > 0 || result.syncedRecords > 0 || result.syncedImages > 0;
-        const msg = hasCloudChanges
-          ? isVi
-            ? `Đã đồng bộ an toàn ${result.syncedSessions} đợt chấm và ${result.syncedRecords} bài thi lên Cloud Firestore!\n\nTuy nhiên phần tải ảnh lên Google Drive chưa hoàn tất:\n${result.driveWarning}`
-            : `Synced ${result.syncedSessions} session(s) and ${result.syncedRecords} record(s) to Firestore, but Google Drive image sync needs attention:\n${result.driveWarning}`
-          : isVi
-            ? `Dữ liệu điểm đã có trên Cloud Firestore, nhưng chưa tải được ảnh bài thi lên Google Drive:\n${result.driveWarning}`
-            : `Scores are on Cloud Firestore, but Google Drive image sync could not complete:\n${result.driveWarning}`;
-        appAlert(msg, 'warning', isVi ? 'Đồng bộ điểm thành công (chưa xong ảnh Drive)' : 'Drive Image Sync Needed');
       } else {
         const imgNote =
-          result.syncedImages > 0 ? ` và ${result.syncedImages} ảnh bài thi (vào Google Drive OMR_Data_Sync)` : '';
+          result.syncedImages > 0 ? ` và ${result.syncedImages} ảnh bài thi` : '';
         appToast(
           isVi
-            ? `Đã đồng bộ thành công ${result.syncedSessions} đợt chấm, ${result.syncedRecords} bài thi${imgNote}!`
-            : `Synced ${result.syncedSessions} session(s), ${result.syncedRecords} record(s), and ${result.syncedImages} image(s)!`,
+            ? `Đã đồng bộ thành công ${result.syncedSessions} đợt chấm (${result.syncedRecords} bài thi)${imgNote} lên Google Drive (OMR_Data_Sync)!`
+            : `Synced ${result.syncedSessions} session(s), ${result.syncedRecords} record(s), and ${result.syncedImages} image(s) to Google Drive!`,
           'success',
           4500
         );
       }
     } catch (err: any) {
-      console.warn('Sync note:', err);
-      appAlert((isVi ? 'Lỗi đồng bộ: ' : 'Sync error: ') + (err?.message || err), 'error');
+      console.warn('Drive sync note:', err);
+      appAlert((isVi ? 'Lỗi đồng bộ Google Drive: ' : 'Drive sync error: ') + (err?.message || err), 'error');
     } finally {
       setIsSyncingAll(false);
       setSyncProgressInfo(null);
@@ -190,10 +207,10 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
     if (!onRestoreFromCloud) return;
 
     const confirmed = await appConfirm({
-      title: isVi ? 'Khôi phục điểm & ảnh bài thi về máy?' : 'Restore scores & exam images from Cloud?',
+      title: isVi ? 'Khôi phục dữ liệu từ Google Drive về máy?' : 'Restore data from Google Drive?',
       message: isVi
-        ? `Hệ thống sẽ tải ngay bảng điểm từ Cloud Firestore của ${userProfile.email}, sau đó tự động tải ngầm toàn bộ ảnh bài thi từ thư mục OMR_Data_Sync trên Google Drive về máy này.`
-        : `Restore sessions, scores, and exam images for ${userProfile.email} into this device?`,
+        ? `Hệ thống sẽ tải ngay toàn bộ đợt chấm, đáp án, mẫu phiếu và bảng điểm từ thư mục OMR_Data_Sync trên Google Drive của ${userProfile.email}, sau đó tự động tải ngầm toàn bộ ảnh bài thi về máy này.`
+        : `Restore sessions, scores, templates, and exam images from Google Drive (${userProfile.email}) into this device?`,
       confirmLabel: isVi ? 'Khôi phục ngay' : 'Restore now',
       cancelLabel: isVi ? 'Hủy' : 'Cancel',
       tone: 'primary'
@@ -205,7 +222,7 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
       phase: 'restore_db',
       current: 0,
       total: 1,
-      message: 'Đang tải bảng điểm từ Cloud Firestore...'
+      message: 'Đang tải dữ liệu đợt chấm & bảng điểm từ Google Drive...'
     });
 
     try {
@@ -217,31 +234,23 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
       if (res.totalCloudSessions === 0 && res.totalCloudRecords === 0) {
         appAlert(
           isVi
-            ? `Chưa tìm thấy đợt chấm hay bài thi nào của tài khoản ${userProfile.email} trên Cloud Firestore.`
-            : `No cloud records found for ${userProfile.email}.`,
+            ? `Chưa tìm thấy dữ liệu đợt chấm hay bài thi nào trong thư mục OMR_Data_Sync trên Google Drive của ${userProfile.email}.`
+            : `No synced grading data found in Google Drive (OMR_Data_Sync) for ${userProfile.email}.`,
           'info',
-          isVi ? 'Chưa có dữ liệu đám mây' : 'No Cloud Data'
+          isVi ? 'Chưa có dữ liệu trên Google Drive' : 'No Google Drive Data'
         );
-      } else if (res.driveWarning) {
-        appAlert(
-          isVi
-            ? `Đã khôi phục ngay ${res.totalCloudSessions} đợt chấm và ${res.totalCloudRecords} bài thi từ Cloud Firestore vào Sổ Điểm!\n\nLưu ý tải ảnh Google Drive: ${res.driveWarning}\n(Bạn có thể mở Sổ Điểm ngay, hoặc bấm "Khôi Phục Về Máy" / mở từng bài thi để thử cấp quyền Drive tải ảnh sau.)`
-            : `Restored ${res.totalCloudSessions} session(s) and ${res.totalCloudRecords} record(s), but Drive image restore could not start:\n${res.driveWarning}`,
-          'warning',
-          isVi ? 'Đã khôi phục bảng điểm (chưa tải ảnh Drive)' : 'Scores Restored (Drive Pending)'
-        );
-        if (res.totalCloudRecords > 0 && onOpenHistory) {
-          onOpenHistory();
-        }
       } else {
+        const legacyNote = res.migratedFromLegacyFirestore
+          ? '\n\n(Đã tự động chuyển dữ liệu cũ trước đây về máy — bạn nên bấm "Đồng Bộ Lên Drive" 1 lần để lưu trọn bộ vào thư mục OMR_Data_Sync trên Google Drive.)'
+          : '';
         const driveBgText =
           res.queuedDriveImages > 0
             ? `\n\nHệ thống đang tự động tải ngầm ${res.queuedDriveImages} ảnh bài thi từ Google Drive về máy (bạn có thể mở ngay Sổ Điểm hoặc bấm xem bất kỳ bài nào để ưu tiên tải tức thì).`
             : '\n\nToàn bộ ảnh bài thi của các đợt này đã sẵn sàng trên thiết bị.';
         appAlert(
           isVi
-            ? `Đã khôi phục ngay ${res.totalCloudSessions} đợt chấm và ${res.totalCloudRecords} bài thi từ Cloud Firestore vào Sổ Điểm!${driveBgText}`
-            : `Restored ${res.totalCloudSessions} session(s) and ${res.totalCloudRecords} record(s)!`,
+            ? `Đã khôi phục ngay ${res.totalCloudSessions} đợt chấm và ${res.totalCloudRecords} bài thi từ Google Drive vào Sổ Điểm!${driveBgText}${legacyNote}`
+            : `Restored ${res.totalCloudSessions} session(s) and ${res.totalCloudRecords} record(s) from Google Drive!`,
           'success',
           isVi ? 'Khôi Phục Thành Công' : 'Restore Successful'
         );
@@ -250,8 +259,8 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
         }
       }
     } catch (err: any) {
-      console.warn('Restore note:', err);
-      appAlert((isVi ? 'Lỗi khôi phục: ' : 'Restore error: ') + (err?.message || err), 'error');
+      console.warn('Drive restore note:', err);
+      appAlert((isVi ? 'Lỗi khôi phục từ Google Drive: ' : 'Drive restore error: ') + (err?.message || err), 'error');
     } finally {
       setIsRestoringCloud(false);
       setSyncProgressInfo(null);
@@ -277,13 +286,13 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
   return (
     <div className="space-y-6">
       {/* 2FA SECURITY CARD */}
-      <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 sm:p-6 space-y-4">
-        <div className="flex items-center justify-between pb-3 border-b border-slate-200">
-          <div className="flex items-center gap-2.5">
-            <div className="w-10 h-10 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-600 flex items-center justify-center">
+      <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 sm:p-6 space-y-4">
+        <div className="flex items-start sm:items-center justify-between gap-3 pb-3 border-b border-slate-200">
+          <div className="flex items-start sm:items-center gap-2.5 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-600 flex items-center justify-center shrink-0">
               <ShieldCheck className="w-5 h-5 text-emerald-600" />
             </div>
-            <div>
+            <div className="min-w-0">
               <h2 className="text-base font-bold text-slate-800">
                 {isVi ? 'Chế Độ Bảo Mật Hai Lớp (2FA)' : 'Two-Factor Authentication (2FA)'}
               </h2>
@@ -295,7 +304,7 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
             </div>
           </div>
 
-          <label className="relative inline-flex items-center cursor-pointer">
+          <label className="relative inline-flex items-center cursor-pointer shrink-0 mt-1 sm:mt-0">
             <input
               type="checkbox"
               checked={is2FaEnabled}
@@ -309,7 +318,7 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
         {is2FaEnabled ? (
           <div className="p-4 bg-emerald-50/60 border border-emerald-200 rounded-xl space-y-3 text-xs">
             <div className="flex items-center gap-2 font-bold text-emerald-950">
-              <Key className="w-4 h-4 text-emerald-600" />
+              <Key className="w-4 h-4 text-emerald-600 shrink-0" />
               <span>Mã PIN Xác Thực 2 Lớp Của Giáo Viên:</span>
             </div>
 
@@ -320,17 +329,17 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
                 value={pinInput}
                 onChange={e => setPinInput(e.target.value)}
                 placeholder="Nhập 4-6 chữ số..."
-                className="w-full sm:w-40 bg-white border border-emerald-300 text-slate-800 text-sm font-black px-3 py-2 rounded-xl tracking-widest text-center focus:outline-none focus:ring-2 focus:ring-emerald-500 shadow-sm"
+                className="w-full sm:w-40 min-h-[42px] sm:min-h-[38px] bg-white border border-emerald-300 text-slate-800 text-sm font-black px-3 py-2 rounded-xl tracking-widest text-center focus:outline-none focus:ring-2 focus:ring-emerald-500 shadow-sm"
               />
               <span className="text-[11px] text-slate-500">
                 (Dùng để mở khóa thao tác xóa toàn bộ sổ điểm/đợt chấm hoặc xuất lên Google Drive)
               </span>
             </div>
 
-            <div className="pt-2 flex items-center gap-3">
+            <div className="pt-1 flex items-center gap-3">
               <button
                 onClick={handleSave2Fa}
-                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl shadow-sm transition"
+                className="w-full sm:w-auto min-h-[42px] sm:min-h-[38px] px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl shadow-sm transition"
               >
                 Lưu Cấu Hình 2FA
               </button>
@@ -344,7 +353,7 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
             </div>
             <button
               onClick={() => setIs2FaEnabled(true)}
-              className="px-3.5 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold rounded-lg text-xs shrink-0 self-start sm:self-center"
+              className="w-full sm:w-auto min-h-[42px] sm:min-h-[36px] px-3.5 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold rounded-xl sm:rounded-lg text-xs shrink-0"
             >
               Bật Ngay
             </button>
@@ -361,43 +370,43 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
             </div>
             <div>
               <h2 className="text-base font-bold text-slate-800">
-                {isVi ? 'Đồng Bộ & Khôi Phục Đám Mây (Cloud + Google Drive)' : 'Cloud & Google Drive Sync & Restore'}
+                {isVi ? 'Đồng Bộ & Khôi Phục Trên Google Drive Cá Nhân' : 'Personal Google Drive Sync & Restore'}
               </h2>
               <p className="text-xs text-slate-500">
                 {isVi
-                  ? 'Tự động đồng bộ điểm lên Cloud Firestore và ảnh bài thi nén gọn (<120KB) vào thư mục OMR_Data_Sync trên Drive.'
-                  : 'Sync scores to Cloud Firestore and compressed exam sheet images to your Google Drive OMR_Data_Sync folder.'}
+                  ? 'Lưu 100% đợt chấm, đáp án, điểm số và ảnh bài thi (<120KB) vào thư mục OMR_Data_Sync / Đợt chấm / Lớp trên Google Drive của bạn (không tốn dung lượng Cloud Firebase).'
+                  : 'Store 100% of sessions, answer keys, scores, and compressed exam images inside OMR_Data_Sync / Session / Class on your personal Google Drive.'}
               </p>
             </div>
           </div>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-          {/* Cloud Firestore + Google Drive Sync + Restore */}
+          {/* 100% Personal Google Drive Sync + Restore */}
           <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3 flex flex-col justify-between">
             <div className="space-y-3">
-              <div className="font-bold text-slate-800 flex items-center justify-between gap-2">
-                <span>Cloud &amp; Drive ({userProfile?.email || 'Chưa đăng nhập'}):</span>
+              <div className="font-bold text-slate-800 flex flex-wrap items-center justify-between gap-2">
+                <span className="min-w-0 break-all">Google Drive ({userProfile?.email || 'Chưa đăng nhập'}):</span>
                 <button
                   onClick={handleTestCloudConnection}
                   disabled={isTestingCloud}
-                  className="px-2.5 py-1 bg-white hover:bg-slate-100 text-indigo-600 font-bold border border-slate-300 rounded-lg flex items-center gap-1 shadow-sm shrink-0"
+                  className="min-h-[40px] sm:min-h-[32px] px-3 sm:px-2.5 py-1 bg-white hover:bg-slate-100 text-indigo-600 font-bold border border-slate-300 rounded-xl sm:rounded-lg flex items-center gap-1.5 shadow-sm shrink-0"
                 >
-                  <RefreshCw className={`w-3 h-3 ${isTestingCloud ? 'animate-spin' : ''}`} />
+                  <RefreshCw className={`w-3.5 h-3.5 sm:w-3 sm:h-3 ${isTestingCloud ? 'animate-spin' : ''}`} />
                   <span>Kiểm tra</span>
                 </button>
               </div>
 
-              {cloudStatus === 'connected' && (
+              {cloudStatus?.state === 'connected' && (
                 <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-lg text-emerald-800 font-bold flex items-center gap-1.5">
                   <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                  <span>Kết nối thành công đến Cloud Firestore!</span>
+                  <span>{cloudStatus.message}</span>
                 </div>
               )}
-              {cloudStatus === 'offline' && (
+              {(cloudStatus?.state === 'offline' || cloudStatus?.state === 'warning') && (
                 <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-lg text-amber-800 font-semibold flex items-center gap-1.5">
                   <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-                  <span>Đang ở chế độ Offline. Dữ liệu vẫn được lưu an toàn trong máy.</span>
+                  <span>{cloudStatus.message}</span>
                 </div>
               )}
 
@@ -476,7 +485,7 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
                 <button
                   onClick={handleSyncToFirestore}
                   disabled={isSyncingAll || isRestoringCloud}
-                  className="w-full py-2.5 px-3 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white font-bold rounded-xl shadow-sm transition flex items-center justify-center gap-1.5"
+                  className="w-full min-h-[44px] sm:min-h-[40px] py-2.5 px-3 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white font-bold rounded-xl shadow-sm transition flex items-center justify-center gap-1.5"
                 >
                   <CloudUpload className="w-4 h-4 shrink-0" />
                   <span>
@@ -484,17 +493,17 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
                       ? 'Đang đồng bộ...'
                       : pendingSyncCount > 0
                         ? `Đồng Bộ Mới (${pendingSyncCount})`
-                        : 'Đồng Bộ Lên Cloud'}
+                        : 'Đồng Bộ Lên Drive'}
                   </span>
                 </button>
 
                 <button
                   onClick={handleRestoreFromFirestore}
                   disabled={isSyncingAll || isRestoringCloud}
-                  className="w-full py-2.5 px-3 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-bold rounded-xl shadow-sm transition flex items-center justify-center gap-1.5"
+                  className="w-full min-h-[44px] sm:min-h-[40px] py-2.5 px-3 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-bold rounded-xl shadow-sm transition flex items-center justify-center gap-1.5"
                 >
                   <CloudDownload className="w-4 h-4 shrink-0" />
-                  <span>{isRestoringCloud ? 'Đang khôi phục...' : 'Khôi Phục Về Máy'}</span>
+                  <span>{isRestoringCloud ? 'Đang khôi phục...' : 'Khôi Phục Từ Drive'}</span>
                 </button>
               </div>
             </div>
@@ -502,7 +511,7 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
             <div className="pt-2 border-t border-slate-200 text-[11px] text-slate-500 flex items-start gap-1.5 leading-relaxed">
               <Info className="w-3.5 h-3.5 text-indigo-500 shrink-0 mt-0.5" />
               <span>
-                Tự động lưu điểm lên Firestore &amp; nén ảnh bài làm (&lt;120KB) vào thư mục <strong>OMR_Data_Sync</strong> trên Google Drive của Gmail đang đăng nhập; khi khôi phục sang máy mới sẽ tải ngay điểm và tải ngầm/theo yêu cầu toàn bộ ảnh bài thi.
+                Lưu trọn bộ <strong>đợt chấm, đáp án, điểm số (session_data.json)</strong> và <strong>ảnh bài thi (&lt;120KB)</strong> trong thư mục <strong>OMR_Data_Sync / Đợt chấm / Lớp</strong> trên Google Drive cá nhân của Gmail đang đăng nhập; khi khôi phục sang máy mới sẽ tải ngay toàn bộ bảng điểm và tải ngầm/theo yêu cầu ảnh bài thi.
               </span>
             </div>
           </div>

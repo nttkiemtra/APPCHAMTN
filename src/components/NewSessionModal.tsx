@@ -63,14 +63,14 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
-      <div className="bg-white rounded-2xl shadow-xl max-w-lg w-full max-h-[92vh] overflow-y-auto flex flex-col">
-        <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-xl bg-indigo-100 text-indigo-700 flex items-center justify-center font-bold text-sm">
+      <div className="bg-white rounded-2xl shadow-xl max-w-lg w-full max-h-[92dvh] overflow-y-auto flex flex-col">
+        <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-2 bg-slate-50">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-8 h-8 rounded-xl bg-indigo-100 text-indigo-700 flex items-center justify-center font-bold text-sm shrink-0">
               <Layers className="w-4 h-4" />
             </div>
-            <div>
-              <h3 className="text-sm sm:text-base font-bold text-slate-800">
+            <div className="min-w-0">
+              <h3 className="text-sm sm:text-base font-bold text-slate-800 truncate">
                 {isVi ? 'Tạo Đợt Chấm Mới' : 'Create New Grading Session'}
               </h3>
               <p className="text-[11px] text-slate-500">
@@ -80,12 +80,15 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
               </p>
             </div>
           </div>
-          <button onClick={onClose} className="text-slate-400 hover:text-slate-600 p-1 rounded-lg">
+          <button
+            onClick={onClose}
+            className="w-10 h-10 sm:w-8 sm:h-8 flex items-center justify-center text-slate-400 hover:text-slate-600 hover:bg-slate-200/70 rounded-xl shrink-0"
+          >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-5 space-y-4 text-xs">
+        <form onSubmit={handleSubmit} className="p-4 sm:p-5 space-y-4 text-xs">
           <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
             <div className="sm:col-span-8">
               <label className="block font-bold text-slate-700 mb-1.5">
@@ -97,7 +100,7 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
                 value={academicYear}
                 onChange={e => setAcademicYear(e.target.value)}
                 placeholder="VD: 2026 - 2027"
-                className="w-full bg-slate-50 border border-slate-300 text-slate-800 text-xs font-bold px-3 py-2 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                className="w-full min-h-[42px] sm:min-h-[38px] bg-slate-50 border border-slate-300 text-slate-800 text-xs font-bold px-3 py-2 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 required
               />
               <datalist id="omr-academic-year-options">
@@ -115,7 +118,7 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
               <select
                 value={semester}
                 onChange={e => setSemester(e.target.value)}
-                className="w-full bg-slate-50 border border-slate-300 text-slate-800 text-xs font-bold px-2.5 py-2 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                className="w-full min-h-[42px] sm:min-h-[38px] bg-slate-50 border border-slate-300 text-slate-800 text-xs font-bold px-2.5 py-2 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500"
               >
                 <option value="HK1">Học kỳ 1 (HK1)</option>
                 <option value="HK2">Học kỳ 2 (HK2)</option>
@@ -124,13 +127,13 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
             </div>
           </div>
 
-          <div className="flex flex-wrap gap-1.5 -mt-1.5">
+          <div className="flex flex-wrap gap-2 sm:gap-1.5 -mt-1.5">
             {['2025 - 2026', '2026 - 2027', '2027 - 2028'].map(yr => (
               <button
                 key={yr}
                 type="button"
                 onClick={() => setAcademicYear(yr)}
-                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition ${
+                className={`min-h-[38px] sm:min-h-0 px-3 sm:px-2.5 py-1 rounded-lg text-[11px] font-bold border transition ${
                   academicYear.trim() === yr
                     ? 'bg-indigo-600 text-white border-indigo-600'
                     : 'bg-slate-50 hover:bg-indigo-50 text-slate-700 border-slate-200'
@@ -219,17 +222,17 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
             </ul>
           </div>
 
-          <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-end gap-2 -mx-5 -mb-5 mt-4">
+          <div className="px-4 sm:px-5 py-3 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-end gap-2 -mx-4 sm:-mx-5 -mb-4 sm:-mb-5 mt-4">
             <button
               type="button"
               onClick={onClose}
-              className="px-3.5 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 text-xs font-medium rounded-xl transition"
+              className="min-h-[42px] sm:min-h-[36px] px-3.5 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 text-xs font-medium rounded-xl transition"
             >
               {isVi ? 'Hủy' : 'Cancel'}
             </button>
             <button
               type="submit"
-              className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl shadow-sm transition flex items-center gap-1.5"
+              className="flex-1 sm:flex-none min-h-[42px] sm:min-h-[36px] px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl shadow-sm transition flex items-center justify-center gap-1.5"
             >
               <span>{isVi ? 'Tạo & Cài Đặt Đáp Án Ngay ➔' : 'Create & Configure Keys ➔'}</span>
             </button>

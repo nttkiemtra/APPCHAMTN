@@ -155,7 +155,7 @@ export const SessionScoringBar: React.FC<SessionScoringBarProps> = ({
                 value={p1Draft}
                 onChange={e => handleNumberInput(e.target.value, setP1Draft, 'p1ScoreEach')}
                 onBlur={() => handleBlurNormalize(p1Draft, setP1Draft, 'p1ScoreEach')}
-                className="w-16 bg-white border border-indigo-300 text-slate-900 text-xs font-extrabold px-1.5 py-1 rounded-md text-center tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                className="w-16 min-h-[40px] sm:min-h-0 bg-white border border-indigo-300 text-slate-900 text-xs font-extrabold px-1.5 py-1 rounded-md text-center tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 aria-label="Điểm mỗi câu Phần I"
               />
               <span className="text-[10px] font-bold text-slate-600">đ/câu</span>
@@ -188,7 +188,7 @@ export const SessionScoringBar: React.FC<SessionScoringBarProps> = ({
                     p2Mode: e.target.value === 'ladder' ? 'ladder' : 'equal'
                   })
                 }
-                className="bg-white border border-purple-300 text-slate-900 text-[11px] font-bold px-1.5 py-1 rounded-md focus:outline-none focus:ring-2 focus:ring-purple-500"
+                className="min-h-[40px] sm:min-h-0 bg-white border border-purple-300 text-slate-900 text-[11px] font-bold px-1.5 py-1 rounded-md focus:outline-none focus:ring-2 focus:ring-purple-500"
                 aria-label="Cách tính điểm Phần II"
               >
                 <option value="equal">Đều/ý</option>
@@ -204,7 +204,7 @@ export const SessionScoringBar: React.FC<SessionScoringBarProps> = ({
                     value={p2Draft}
                     onChange={e => handleNumberInput(e.target.value, setP2Draft, 'p2ScoreEach')}
                     onBlur={() => handleBlurNormalize(p2Draft, setP2Draft, 'p2ScoreEach')}
-                    className="w-14 bg-white border border-purple-300 text-slate-900 text-xs font-extrabold px-1 py-1 rounded-md text-center tabular-nums focus:outline-none focus:ring-2 focus:ring-purple-500"
+                    className="w-14 min-h-[40px] sm:min-h-0 bg-white border border-purple-300 text-slate-900 text-xs font-extrabold px-1 py-1 rounded-md text-center tabular-nums focus:outline-none focus:ring-2 focus:ring-purple-500"
                     aria-label="Điểm mỗi ý Phần II"
                   />
                   <span className="text-[10px] font-bold text-slate-600">đ/ý</span>
@@ -234,7 +234,7 @@ export const SessionScoringBar: React.FC<SessionScoringBarProps> = ({
                 value={p3Draft}
                 onChange={e => handleNumberInput(e.target.value, setP3Draft, 'p3ScoreEach')}
                 onBlur={() => handleBlurNormalize(p3Draft, setP3Draft, 'p3ScoreEach')}
-                className="w-16 bg-white border border-amber-300 text-slate-900 text-xs font-extrabold px-1.5 py-1 rounded-md text-center tabular-nums focus:outline-none focus:ring-2 focus:ring-amber-500"
+                className="w-16 min-h-[40px] sm:min-h-0 bg-white border border-amber-300 text-slate-900 text-xs font-extrabold px-1.5 py-1 rounded-md text-center tabular-nums focus:outline-none focus:ring-2 focus:ring-amber-500"
                 aria-label="Điểm mỗi cặp Phần III"
               />
               <span className="text-[10px] font-bold text-slate-600">đ/cặp</span>
@@ -262,7 +262,7 @@ export const SessionScoringBar: React.FC<SessionScoringBarProps> = ({
                 value={p4Draft}
                 onChange={e => handleNumberInput(e.target.value, setP4Draft, 'p4ScoreEach')}
                 onBlur={() => handleBlurNormalize(p4Draft, setP4Draft, 'p4ScoreEach')}
-                className="w-16 bg-white border border-emerald-300 text-slate-900 text-xs font-extrabold px-1.5 py-1 rounded-md text-center tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                className="w-16 min-h-[40px] sm:min-h-0 bg-white border border-emerald-300 text-slate-900 text-xs font-extrabold px-1.5 py-1 rounded-md text-center tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500"
                 aria-label="Điểm mỗi câu Phần IV"
               />
               <span className="text-[10px] font-bold text-slate-600">

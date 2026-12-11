@@ -107,12 +107,27 @@ let driveAccessToken: string | null = null;
 let driveAccountInfo: DriveAccountInfo | null = null;
 
 export async function testConnection(): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return false;
+  }
   try {
+    const uid = auth.currentUser?.uid;
+    if (uid) {
+      await getDocFromServer(doc(db, 'users', uid));
+      return true;
+    }
     await getDocFromServer(doc(db, 'test', 'connection'));
     return true;
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.warn("Client offline mode.");
+  } catch (error: any) {
+    const code = String(error?.code || '').toLowerCase();
+    const message = String(error?.message || '').toLowerCase();
+    if (code === 'unavailable' || message.includes('the client is offline') || message.includes('offline')) {
+      console.warn('Client offline mode.');
+      return false;
+    }
+    // When not signed in yet, a permission-denied response comes directly from the Firestore server, confirming connectivity
+    if (!auth.currentUser && (code === 'permission-denied' || message.includes('missing or insufficient permissions'))) {
+      return true;
     }
     return false;
   }

@@ -396,7 +396,7 @@ export const GoogleDrivePickerModal: React.FC<GoogleDrivePickerModalProps> = ({
             type="button"
             onClick={onClose}
             disabled={isDownloading}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 transition disabled:opacity-40"
+            className="w-10 h-10 sm:w-8 sm:h-8 flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 transition disabled:opacity-40 shrink-0"
             aria-label="Đóng"
           >
             <X className="w-5 h-5" />
@@ -431,7 +431,7 @@ export const GoogleDrivePickerModal: React.FC<GoogleDrivePickerModalProps> = ({
               type="button"
               onClick={() => void handleConnectOrSwitchDrive()}
               disabled={isConnecting || isDownloading}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold bg-white hover:bg-blue-600 text-blue-700 hover:text-white border border-blue-200 shadow-2xs transition shrink-0 disabled:opacity-50"
+              className="min-h-[40px] sm:min-h-[32px] inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl sm:rounded-lg text-xs font-bold bg-white hover:bg-blue-600 text-blue-700 hover:text-white border border-blue-200 shadow-2xs transition shrink-0 disabled:opacity-50"
               title={
                 isVi
                   ? 'Chọn một tài khoản Gmail / Google Drive khác mà không làm đăng xuất ứng dụng'
@@ -451,63 +451,65 @@ export const GoogleDrivePickerModal: React.FC<GoogleDrivePickerModalProps> = ({
         {/* Navigation Tabs & Search */}
         {!needsDriveAuth && (
           <div className="shrink-0 px-4 py-2.5 sm:px-5 border-b border-slate-200 space-y-2 bg-white">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="inline-flex flex-wrap bg-slate-100 p-1 rounded-xl gap-1">
-                <button
-                  type="button"
-                  onClick={() => handleSwitchMode('recent')}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold transition ${
-                    mode === 'recent'
-                      ? 'bg-white text-indigo-700 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  <Clock className="w-3.5 h-3.5" />
-                  <span>{isVi ? 'PDF & Ảnh gần đây' : 'Recent'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleSwitchMode('my_drive')}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold transition ${
-                    mode === 'my_drive'
-                      ? 'bg-white text-indigo-700 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  <HardDrive className="w-3.5 h-3.5" />
-                  <span>{isVi ? 'Drive của tôi' : 'My Drive'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleSwitchMode('shared_drives')}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold transition ${
-                    mode === 'shared_drives'
-                      ? 'bg-white text-indigo-700 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  <FolderKanban className="w-3.5 h-3.5" />
-                  <span>{isVi ? 'Bộ nhớ chung' : 'Shared Drives'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleSwitchMode('shared')}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold transition ${
-                    mode === 'shared'
-                      ? 'bg-white text-indigo-700 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  <Users className="w-3.5 h-3.5" />
-                  <span>{isVi ? 'Được chia sẻ' : 'Shared'}</span>
-                </button>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex-1 min-w-0 overflow-x-auto no-scrollbar">
+                <div className="inline-flex bg-slate-100 p-1 rounded-xl gap-1 whitespace-nowrap">
+                  <button
+                    type="button"
+                    onClick={() => handleSwitchMode('recent')}
+                    className={`min-h-[38px] sm:min-h-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold transition ${
+                      mode === 'recent'
+                        ? 'bg-white text-indigo-700 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <Clock className="w-3.5 h-3.5 shrink-0" />
+                    <span>{isVi ? 'Gần đây' : 'Recent'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSwitchMode('my_drive')}
+                    className={`min-h-[38px] sm:min-h-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold transition ${
+                      mode === 'my_drive'
+                        ? 'bg-white text-indigo-700 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <HardDrive className="w-3.5 h-3.5 shrink-0" />
+                    <span>{isVi ? 'Drive của tôi' : 'My Drive'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSwitchMode('shared_drives')}
+                    className={`min-h-[38px] sm:min-h-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold transition ${
+                      mode === 'shared_drives'
+                        ? 'bg-white text-indigo-700 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <FolderKanban className="w-3.5 h-3.5 shrink-0" />
+                    <span>{isVi ? 'Bộ nhớ chung' : 'Shared Drives'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSwitchMode('shared')}
+                    className={`min-h-[38px] sm:min-h-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold transition ${
+                      mode === 'shared'
+                        ? 'bg-white text-indigo-700 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <Users className="w-3.5 h-3.5 shrink-0" />
+                    <span>{isVi ? 'Được chia sẻ' : 'Shared'}</span>
+                  </button>
+                </div>
               </div>
 
               <button
                 type="button"
                 onClick={() => void loadFiles()}
                 disabled={isLoading || isDownloading}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-slate-600 hover:text-indigo-700 hover:bg-indigo-50 border border-slate-200 transition disabled:opacity-50"
+                className="min-h-[40px] sm:min-h-[34px] inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-xl sm:rounded-lg text-xs font-semibold text-slate-600 hover:text-indigo-700 hover:bg-indigo-50 border border-slate-200 transition disabled:opacity-50 shrink-0"
                 title={isVi ? 'Tải lại danh sách' : 'Refresh'}
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
@@ -527,7 +529,7 @@ export const GoogleDrivePickerModal: React.FC<GoogleDrivePickerModalProps> = ({
                       ? 'Tìm kiếm tên tệp PDF hoặc ảnh trên Google Drive...'
                       : 'Search PDF or image files in Google Drive...'
                   }
-                  className="w-full pl-9 pr-8 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-400"
+                  className="w-full min-h-[42px] sm:min-h-[36px] pl-9 pr-10 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-400"
                 />
                 {searchInput && (
                   <button
@@ -536,7 +538,7 @@ export const GoogleDrivePickerModal: React.FC<GoogleDrivePickerModalProps> = ({
                       setSearchInput('');
                       setActiveSearch('');
                     }}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 min-w-[36px] min-h-[36px] flex items-center justify-center text-slate-400 hover:text-slate-700 rounded-lg"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -545,7 +547,7 @@ export const GoogleDrivePickerModal: React.FC<GoogleDrivePickerModalProps> = ({
               <button
                 type="submit"
                 disabled={isLoading}
-                className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl transition shrink-0"
+                className="min-h-[42px] sm:min-h-[36px] px-4 sm:px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl transition shrink-0"
               >
                 {isVi ? 'Tìm' : 'Search'}
               </button>
@@ -837,7 +839,7 @@ export const GoogleDrivePickerModal: React.FC<GoogleDrivePickerModalProps> = ({
                           void handleDownloadAndOpen([item]);
                         }}
                         disabled={isDownloading}
-                        className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-indigo-50 hover:bg-indigo-600 text-indigo-700 hover:text-white border border-indigo-200 transition shrink-0 disabled:opacity-50"
+                        className="min-h-[38px] sm:min-h-0 px-3 sm:px-2.5 py-1 rounded-xl sm:rounded-lg text-xs sm:text-[11px] font-bold bg-indigo-50 hover:bg-indigo-600 text-indigo-700 hover:text-white border border-indigo-200 transition shrink-0 disabled:opacity-50"
                       >
                         {isVi ? 'Mở ngay' : 'Open'}
                       </button>
@@ -852,7 +854,7 @@ export const GoogleDrivePickerModal: React.FC<GoogleDrivePickerModalProps> = ({
                     type="button"
                     onClick={() => void loadFiles({ pageToken: nextPageToken, append: true })}
                     disabled={isLoadingMore}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 text-xs font-bold transition disabled:opacity-50"
+                    className="min-h-[40px] sm:min-h-[34px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 text-xs font-bold transition disabled:opacity-50"
                   >
                     {isLoadingMore && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                     <span>{isVi ? 'Tải thêm tệp' : 'Load more'}</span>
@@ -864,7 +866,7 @@ export const GoogleDrivePickerModal: React.FC<GoogleDrivePickerModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="shrink-0 px-4 py-3 sm:px-5 border-t border-slate-200 bg-white flex flex-wrap items-center justify-between gap-2">
+        <div className="shrink-0 px-4 py-3 sm:px-5 border-t border-slate-200 bg-white flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center justify-between gap-2">
           <div className="text-xs text-slate-600 min-w-0 truncate flex-1">
             {isDownloading ? (
               <span className="inline-flex items-center gap-1.5 font-semibold text-indigo-700">
@@ -891,7 +893,7 @@ export const GoogleDrivePickerModal: React.FC<GoogleDrivePickerModalProps> = ({
               type="button"
               onClick={onClose}
               disabled={isDownloading}
-              className="px-3.5 py-2 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-100 border border-slate-200 transition disabled:opacity-50"
+              className="min-h-[42px] sm:min-h-[36px] px-3.5 py-2 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-100 border border-slate-200 transition disabled:opacity-50"
             >
               {isVi ? 'Đóng' : 'Cancel'}
             </button>
@@ -900,7 +902,7 @@ export const GoogleDrivePickerModal: React.FC<GoogleDrivePickerModalProps> = ({
                 type="button"
                 onClick={() => void handleDownloadAndOpen(selectedItems)}
                 disabled={selectedItems.length === 0 || isDownloading}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs transition disabled:opacity-40"
+                className="flex-1 sm:flex-none min-h-[42px] sm:min-h-[36px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs transition disabled:opacity-40"
               >
                 {isDownloading ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />

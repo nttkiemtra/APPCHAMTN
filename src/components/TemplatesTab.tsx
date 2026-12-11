@@ -23,20 +23,25 @@ import {
   SunMedium,
   Moon,
   PencilLine,
-  AlertCircle
+  AlertCircle,
+  Crosshair
 } from 'lucide-react';
 import {
+  CalibrationBlock,
   ExamSession,
   ExamTemplate,
   Language,
-  LearnedTemplateLayout,
   CameraSensitivityConfig,
   SessionScoringConfig
 } from '../types';
 import {
   generateBlankSheetCanvas,
   loadBlankSheetCanvasAsync,
-  learnTemplateLayoutFromImage,
+  prepareCanonicalTemplateImage,
+  createDefaultCalibrationBlocks,
+  extractCalibrationBlocksFromTemplate,
+  buildLearnedLayoutFromBlocks,
+  LearnTemplateOptions,
   DEFAULT_CAMERA_SENSITIVITY,
   getSavedCameraSensitivity,
   saveCameraSensitivity,
@@ -45,6 +50,7 @@ import {
 } from '../services/omr';
 import { appAlert, appToast } from '../services/dialogService';
 import { SessionScoringBar } from './SessionScoringBar';
+import { TemplateCalibratorCanvas } from './TemplateCalibratorCanvas';
 
 interface TemplatesTabProps {
   language: Language;
@@ -98,15 +104,21 @@ export const TemplatesTab: React.FC<TemplatesTabProps> = ({
   const [isNewModalOpen, setIsNewModalOpen] = useState(false);
   const [isLearnModalOpen, setIsLearnModalOpen] = useState(false);
 
-  // Learn / Upload Template Form State
+  // Learn / Upload & Interactive Coordinate Calibration Form State
   const fileUploadInputRef = useRef<HTMLInputElement>(null);
-  const [uploadedImageSrc, setUploadedImageSrc] = useState<string | null>(null);
-  const [learnTmplName, setLearnTmplName] = useState('Mẫu Phiếu Chuẩn 1000x500');
+  const [editingTemplateId, setEditingTemplateId] = useState<string | null>(null);
+  const [learnTmplName, setLearnTmplName] = useState('Mẫu Phiếu Tự Tạo 1000x500');
   const [learnTmplGrade, setLearnTmplGrade] = useState('Khối 6, 7, 8, 9');
 
-  // Part toggles & counts
+  // Header fields (Mã đề & SBD)
+  const [examCodeColsCount, setExamCodeColsCount] = useState(3);
+  const [hasSbd, setHasSbd] = useState(true);
+  const [sbdColsCount, setSbdColsCount] = useState(6);
+
+  // Part toggles, counts & layout grid
   const [hasP1, setHasP1] = useState(true);
   const [learnP1Count, setLearnP1Count] = useState(12);
+  const [learnP1RowsPerCol, setLearnP1RowsPerCol] = useState(12);
   const [learnP1Score, setLearnP1Score] = useState(0.25);
 
   const [hasP2, setHasP2] = useState(true);
@@ -114,22 +126,21 @@ export const TemplatesTab: React.FC<TemplatesTabProps> = ({
   const [learnP2Score, setLearnP2Score] = useState(0.25);
   const [learnP2Mode, setLearnP2Mode] = useState<'equal' | 'ladder'>('equal');
 
-  const [hasP3, setHasP3] = useState(true);
+  const [hasP3, setHasP3] = useState(false);
   const [learnP3Count, setLearnP3Count] = useState(4);
+  const [learnP3RowsPerCol, setLearnP3RowsPerCol] = useState(4);
   const [learnP3Score, setLearnP3Score] = useState(0.25);
 
-  const [hasP4, setHasP4] = useState(true);
+  const [hasP4, setHasP4] = useState(false);
   const [learnP4Count, setLearnP4Count] = useState(4);
+  const [learnP4Mode, setLearnP4Mode] = useState<'bubbles' | 'text'>('bubbles');
   const [learnP4Score, setLearnP4Score] = useState(0.25);
 
-  const [applyImmediately, setApplyImmediately] = useState(true);
-  const [calibratedPreviewUrl, setCalibratedPreviewUrl] = useState<string | null>(null);
-  const [learnedData, setLearnedData] = useState<{
-    canonicalCanvas: HTMLCanvasElement;
-    canonicalDataUrl: string;
-    previewDataUrl: string;
-    learnedConfig: LearnedTemplateLayout;
-  } | null>(null);
+  // Canonical canvas & draggable calibration blocks
+  const [canonicalCanvas, setCanonicalCanvas] = useState<HTMLCanvasElement | null>(null);
+  const [canonicalImageUrl, setCanonicalImageUrl] = useState<string | null>(null);
+  const [foundCorners, setFoundCorners] = useState<boolean>(true);
+  const [calibrationBlocks, setCalibrationBlocks] = useState<CalibrationBlock[]>([]);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
 
   // Camera Sensitivity & Threshold State
@@ -242,33 +253,206 @@ export const TemplatesTab: React.FC<TemplatesTabProps> = ({
     setTimeout(() => setSensitivitySuccessMsg(null), 3000);
   };
 
+  const buildCurrentLearnOptions = (
+    overrides?: Partial<LearnTemplateOptions>
+  ): LearnTemplateOptions => ({
+    hasPart1: overrides?.hasPart1 ?? hasP1,
+    p1Count: overrides?.p1Count ?? (hasP1 ? learnP1Count : 0),
+    p1RowsPerCol: overrides?.p1RowsPerCol ?? learnP1RowsPerCol,
+    p1ScoreEach: overrides?.p1ScoreEach ?? learnP1Score,
+    hasPart2: overrides?.hasPart2 ?? hasP2,
+    p2Count: overrides?.p2Count ?? (hasP2 ? learnP2Count : 0),
+    p2ScoreEach: overrides?.p2ScoreEach ?? learnP2Score,
+    p2Mode: overrides?.p2Mode ?? learnP2Mode,
+    hasPart3: overrides?.hasPart3 ?? hasP3,
+    p3Count: overrides?.p3Count ?? (hasP3 ? learnP3Count : 0),
+    p3RowsPerCol: overrides?.p3RowsPerCol ?? learnP3RowsPerCol,
+    p3ScoreEach: overrides?.p3ScoreEach ?? learnP3Score,
+    hasPart4: overrides?.hasPart4 ?? hasP4,
+    p4Count: overrides?.p4Count ?? (hasP4 ? learnP4Count : 0),
+    p4Mode: overrides?.p4Mode ?? learnP4Mode,
+    p4ScoreEach: overrides?.p4ScoreEach ?? learnP4Score,
+    hasExamCode: true,
+    examCodeColsCount: overrides?.examCodeColsCount ?? examCodeColsCount,
+    hasSbd: overrides?.hasSbd ?? hasSbd,
+    sbdColsCount: overrides?.sbdColsCount ?? sbdColsCount
+  });
+
+  const syncBlocksForOptions = (nextOpts: LearnTemplateOptions, preserveExisting = true) => {
+    const fresh = createDefaultCalibrationBlocks(nextOpts);
+    if (!preserveExisting) {
+      setCalibrationBlocks(fresh);
+      return;
+    }
+    setCalibrationBlocks(prev => {
+      const prevMap = new Map(prev.map(b => [b.id, b]));
+      return fresh.map(defBlk => {
+        const existing = prevMap.get(defBlk.id);
+        if (
+          existing &&
+          existing.kind === defBlk.kind &&
+          existing.rows === defBlk.rows &&
+          existing.cols === defBlk.cols
+        ) {
+          return { ...defBlk, x: existing.x, y: existing.y, w: existing.w, h: existing.h };
+        }
+        return defBlk;
+      });
+    });
+  };
+
+  const prepareSheetFromSource = (
+    source: HTMLImageElement | HTMLCanvasElement,
+    initialBlocks?: CalibrationBlock[]
+  ) => {
+    setIsAnalyzing(true);
+    setTimeout(() => {
+      try {
+        const prepared = prepareCanonicalTemplateImage(source);
+        setCanonicalCanvas(prepared.canonicalCanvas);
+        setCanonicalImageUrl(prepared.canonicalDataUrl);
+        setFoundCorners(prepared.foundCorners);
+        if (initialBlocks) {
+          setCalibrationBlocks(initialBlocks);
+        } else {
+          setCalibrationBlocks(prev =>
+            prev.length > 0 ? prev : createDefaultCalibrationBlocks(buildCurrentLearnOptions())
+          );
+        }
+      } catch (err) {
+        console.warn('Prepare canonical sheet error:', err);
+      } finally {
+        setIsAnalyzing(false);
+      }
+    }, 30);
+  };
+
+  const buildStandardDummyCanvas = (opts: LearnTemplateOptions) => {
+    const dummyTmpl: ExamTemplate = {
+      id: 'sample',
+      name: learnTmplName || 'Mẫu Phiếu OMR',
+      gradeLevel: learnTmplGrade,
+      hasPart1: opts.hasPart1,
+      p1Count: opts.hasPart1 ? opts.p1Count : 0,
+      p1ScoreEach: opts.p1ScoreEach,
+      hasPart2: opts.hasPart2,
+      p2Count: opts.hasPart2 ? opts.p2Count : 0,
+      p2Mode: opts.p2Mode,
+      p2ScoreEach: opts.p2ScoreEach,
+      hasPart3: opts.hasPart3,
+      p3Count: opts.hasPart3 ? opts.p3Count : 0,
+      p3ScoreEach: opts.p3ScoreEach,
+      hasPart4: opts.hasPart4,
+      p4Count: opts.hasPart4 ? opts.p4Count : 0,
+      p4ScoreEach: opts.p4ScoreEach,
+      p4Mode: opts.p4Mode,
+      description: '',
+      isPreset: false
+    };
+    return generateBlankSheetCanvas(dummyTmpl);
+  };
+
   const handleOpenLearnModal = () => {
+    setEditingTemplateId(null);
+    setLearnTmplName('Mẫu Phiếu Tự Tạo 1000x500');
+    setLearnTmplGrade('Khối 6, 7, 8, 9');
+    setExamCodeColsCount(3);
+    setHasSbd(true);
+    setSbdColsCount(6);
+    setHasP1(true);
+    setLearnP1Count(12);
+    setLearnP1RowsPerCol(12);
+    setLearnP1Score(0.25);
+    setHasP2(true);
+    setLearnP2Count(4);
+    setLearnP2Mode('equal');
+    setLearnP2Score(0.25);
+    setHasP3(false);
+    setLearnP3Count(4);
+    setLearnP3RowsPerCol(4);
+    setLearnP3Score(0.25);
+    setHasP4(false);
+    setLearnP4Count(4);
+    setLearnP4Mode('bubbles');
+    setLearnP4Score(0.25);
+
+    const initialOpts: LearnTemplateOptions = {
+      hasPart1: true,
+      p1Count: 12,
+      p1RowsPerCol: 12,
+      p1ScoreEach: 0.25,
+      hasPart2: true,
+      p2Count: 4,
+      p2Mode: 'equal',
+      p2ScoreEach: 0.25,
+      hasPart3: false,
+      p3Count: 0,
+      p3RowsPerCol: 4,
+      p3ScoreEach: 0.25,
+      hasPart4: false,
+      p4Count: 0,
+      p4Mode: 'bubbles',
+      p4ScoreEach: 0.25,
+      hasExamCode: true,
+      examCodeColsCount: 3,
+      hasSbd: true,
+      sbdColsCount: 6
+    };
+    const defaultBlocks = createDefaultCalibrationBlocks(initialOpts);
+    const canvas = buildStandardDummyCanvas(initialOpts);
     setIsLearnModalOpen(true);
-    if (!uploadedImageSrc) {
-      const dummyTmpl: ExamTemplate = {
-        id: 'sample',
-        name: learnTmplName,
-        gradeLevel: learnTmplGrade,
-        hasPart1: hasP1,
-        p1Count: hasP1 ? learnP1Count : 0,
-        p1ScoreEach: learnP1Score,
-        hasPart2: hasP2,
-        p2Count: hasP2 ? learnP2Count : 0,
-        p2Mode: learnP2Mode,
-        p2ScoreEach: learnP2Score,
-        hasPart3: hasP3,
-        p3Count: hasP3 ? learnP3Count : 0,
-        p3ScoreEach: learnP3Score,
-        hasPart4: hasP4,
-        p4Count: hasP4 ? learnP4Count : 0,
-        p4ScoreEach: learnP4Score,
-        description: '',
-        isPreset: false
-      };
-      const canvas = generateBlankSheetCanvas(dummyTmpl);
-      const url = canvas.toDataURL('image/png');
-      setUploadedImageSrc(url);
-      runCalibration(canvas);
+    prepareSheetFromSource(canvas, defaultBlocks);
+  };
+
+  const handleOpenEditCustomTemplate = (tmpl: ExamTemplate) => {
+    const lc = tmpl.learnedConfig;
+    const p1Has = tmpl.hasPart1 ?? tmpl.p1Count > 0;
+    const p2Has = tmpl.hasPart2 ?? tmpl.p2Count > 0;
+    const p3Has = tmpl.hasPart3 ?? (tmpl.p3Count || 0) > 0;
+    const p4Has = tmpl.hasPart4 ?? (tmpl.p4Count || 0) > 0;
+    const p4M: 'bubbles' | 'text' =
+      tmpl.p4Mode === 'bubbles' ||
+      lc?.p4Mode === 'bubbles' ||
+      Boolean(lc?.p4BubbleCoords && lc.p4BubbleCoords.length > 0)
+        ? 'bubbles'
+        : 'text';
+    const p1Rpc = lc?.p1RowsPerCol || 12;
+    const p3Cnt = tmpl.p3Count || 4;
+    const p3Rpc = p3Cnt <= 6 ? Math.max(2, p3Cnt) : Math.ceil(p3Cnt / 2);
+
+    setEditingTemplateId(tmpl.id);
+    setLearnTmplName(tmpl.name);
+    setLearnTmplGrade(tmpl.gradeLevel || 'Khối 6, 7, 8, 9');
+    setExamCodeColsCount(lc?.examCodeCols?.length || 3);
+    setHasSbd(lc?.sbdCols ? lc.sbdCols.length > 0 : true);
+    setSbdColsCount(lc?.sbdCols && lc.sbdCols.length > 0 ? lc.sbdCols.length : 6);
+    setHasP1(p1Has);
+    setLearnP1Count(Math.max(1, tmpl.p1Count || 12));
+    setLearnP1RowsPerCol(p1Rpc);
+    setLearnP1Score(tmpl.p1ScoreEach ?? 0.25);
+    setHasP2(p2Has);
+    setLearnP2Count(Math.max(1, tmpl.p2Count || 4));
+    setLearnP2Mode(tmpl.p2Mode || 'equal');
+    setLearnP2Score(tmpl.p2ScoreEach ?? 0.25);
+    setHasP3(p3Has);
+    setLearnP3Count(Math.max(1, p3Cnt));
+    setLearnP3RowsPerCol(p3Rpc);
+    setLearnP3Score(tmpl.p3ScoreEach ?? 0.25);
+    setHasP4(p4Has);
+    setLearnP4Count(Math.max(1, tmpl.p4Count || 4));
+    setLearnP4Mode(p4M);
+    setLearnP4Score(tmpl.p4ScoreEach ?? 0.25);
+
+    const extractedBlocks = extractCalibrationBlocksFromTemplate(tmpl);
+    setIsLearnModalOpen(true);
+
+    if (tmpl.templateImageDataUrl) {
+      const img = new Image();
+      img.onload = () => prepareSheetFromSource(img, extractedBlocks);
+      img.onerror = () => prepareSheetFromSource(generateBlankSheetCanvas(tmpl), extractedBlocks);
+      img.src = tmpl.templateImageDataUrl;
+    } else {
+      prepareSheetFromSource(generateBlankSheetCanvas(tmpl), extractedBlocks);
     }
   };
 
@@ -279,10 +463,9 @@ export const TemplatesTab: React.FC<TemplatesTabProps> = ({
     const reader = new FileReader();
     reader.onload = ev => {
       const dataUrl = ev.target?.result as string;
-      setUploadedImageSrc(dataUrl);
       const img = new Image();
       img.onload = () => {
-        runCalibration(img);
+        prepareSheetFromSource(img);
       };
       img.src = dataUrl;
     };
@@ -290,83 +473,50 @@ export const TemplatesTab: React.FC<TemplatesTabProps> = ({
     e.target.value = '';
   };
 
-  const runCalibration = (imgOrCanvas?: HTMLImageElement | HTMLCanvasElement) => {
-    setIsAnalyzing(true);
-    setTimeout(() => {
-      try {
-        let source: HTMLImageElement | HTMLCanvasElement;
-        if (imgOrCanvas) {
-          source = imgOrCanvas;
-        } else if (uploadedImageSrc) {
-          const img = new Image();
-          img.src = uploadedImageSrc;
-          source = img;
-        } else {
-          const dummyTmpl: ExamTemplate = {
-            id: 'sample',
-            name: learnTmplName,
-            gradeLevel: learnTmplGrade,
-            hasPart1: hasP1,
-            p1Count: hasP1 ? learnP1Count : 0,
-            p1ScoreEach: learnP1Score,
-            hasPart2: hasP2,
-            p2Count: hasP2 ? learnP2Count : 0,
-            p2Mode: learnP2Mode,
-            p2ScoreEach: learnP2Score,
-            hasPart3: hasP3,
-            p3Count: hasP3 ? learnP3Count : 0,
-            p3ScoreEach: learnP3Score,
-            hasPart4: hasP4,
-            p4Count: hasP4 ? learnP4Count : 0,
-            p4ScoreEach: learnP4Score,
-            description: '',
-            isPreset: false
-          };
-          source = generateBlankSheetCanvas(dummyTmpl);
-        }
-
-        const res = learnTemplateLayoutFromImage(source, {
-          hasPart1: hasP1,
-          p1Count: hasP1 ? learnP1Count : 0,
-          p1ScoreEach: learnP1Score,
-          hasPart2: hasP2,
-          p2Count: hasP2 ? learnP2Count : 0,
-          p2ScoreEach: learnP2Score,
-          p2Mode: learnP2Mode,
-          hasPart3: hasP3,
-          p3Count: hasP3 ? learnP3Count : 0,
-          p3ScoreEach: learnP3Score,
-          hasPart4: hasP4,
-          p4Count: hasP4 ? learnP4Count : 0,
-          p4ScoreEach: learnP4Score
-        });
-
-        setLearnedData(res);
-        setCalibratedPreviewUrl(res.previewDataUrl);
-      } catch (err) {
-        console.warn('Learning error:', err);
-      } finally {
-        setIsAnalyzing(false);
-      }
-    }, 50);
-  };
+  const learnMaxTotalScore = (() => {
+    let total = 0;
+    if (hasP1) total += (Number(learnP1Count) || 0) * (Number(learnP1Score) || 0);
+    if (hasP2) {
+      total +=
+        learnP2Mode === 'ladder'
+          ? (Number(learnP2Count) || 0) * 1.0
+          : (Number(learnP2Count) || 0) * 4 * (Number(learnP2Score) || 0);
+    }
+    if (hasP3) total += (Number(learnP3Count) || 0) * (Number(learnP3Score) || 0);
+    if (hasP4) total += (Number(learnP4Count) || 0) * (Number(learnP4Score) || 0);
+    return Math.round(total * 100) / 100;
+  })();
 
   const handleSaveLearnedTemplate = () => {
     if (!learnTmplName.trim()) {
       appAlert(isVi ? 'Vui lòng nhập tên cho mẫu phiếu.' : 'Please enter template name.', 'warning');
       return;
     }
-    if (!learnedData) {
-      runCalibration();
-      appAlert(isVi ? 'Đang phân tích mẫu học, vui lòng bấm Lưu lại lần nữa.' : 'Analyzing template, please click Save again.', 'info');
+    if (!canonicalImageUrl || calibrationBlocks.length === 0) {
+      appAlert(
+        isVi ? 'Đang khởi tạo khung mẫu phiếu, vui lòng thử lại sau giây lát.' : 'Initializing template sheet, please retry.',
+        'info'
+      );
       return;
     }
 
-    const templateId = 'tmpl_custom_' + Date.now();
-    const created: ExamTemplate = {
-      id: templateId,
+    const opts = buildCurrentLearnOptions();
+    const learnedConfig = buildLearnedLayoutFromBlocks(calibrationBlocks, opts);
+    const partsSummary = [
+      hasP1 ? `${learnP1Count} câu TN` : null,
+      hasP2 ? `${learnP2Count} câu Đ/S` : null,
+      hasP3 ? `${learnP3Count} ý ghép nối` : null,
+      hasP4 ? `${learnP4Count} câu ${learnP4Mode === 'bubbles' ? 'tô A-D' : 'điền khuyết'}` : null
+    ]
+      .filter(Boolean)
+      .join(' • ');
+
+    const existing = editingTemplateId ? templates.find(t => t.id === editingTemplateId) : undefined;
+    const savedTemplate: ExamTemplate = {
+      ...(existing || {}),
+      id: editingTemplateId || 'tmpl_custom_' + Date.now(),
       name: learnTmplName.trim(),
-      gradeLevel: learnTmplGrade.trim(),
+      gradeLevel: learnTmplGrade.trim() || 'Khối 6, 7, 8, 9',
       hasPart1: hasP1,
       p1Count: hasP1 ? learnP1Count : 0,
       p1ScoreEach: learnP1Score,
@@ -380,22 +530,33 @@ export const TemplatesTab: React.FC<TemplatesTabProps> = ({
       hasPart4: hasP4,
       p4Count: hasP4 ? learnP4Count : 0,
       p4ScoreEach: learnP4Score,
-      description: `Mẫu học chuẩn 1000x500 gồm: ${hasP1 ? `${learnP1Count} câu TN` : ''} ${hasP2 ? `• ${learnP2Count} câu Đ/S` : ''} ${hasP3 ? `• ${learnP3Count} câu ghép nối` : ''} ${hasP4 ? `• ${learnP4Count} câu điền khuyết` : ''}`.trim(),
-      badge: 'Mẫu Tự Học 1000x500',
+      p4Mode: hasP4 ? learnP4Mode : undefined,
+      description: `Mẫu tự căn tọa độ (${learnMaxTotalScore}đ): ${partsSummary || 'Tùy chỉnh'}.`,
+      badge: 'Mẫu Tự Căn Tọa Độ',
       isPreset: false,
-      templateImageDataUrl: learnedData.canonicalDataUrl,
+      templateImageDataUrl: canonicalImageUrl,
       isLearnedCustomTemplate: true,
-      learnedConfig: learnedData.learnedConfig
+      learnedConfig
     };
 
-    onCreateTemplate(created);
+    if (editingTemplateId && onUpdateTemplate) {
+      onUpdateTemplate(savedTemplate);
+      appToast(
+        isVi
+          ? `Đã cập nhật tọa độ chấm cho mẫu "${savedTemplate.name}"!`
+          : `Updated calibrated coordinates for "${savedTemplate.name}"!`,
+        'success'
+      );
+    } else {
+      onCreateTemplate(savedTemplate);
+      appToast(
+        isVi
+          ? `Đã lưu mẫu "${savedTemplate.name}" cùng toàn bộ tọa độ đã căn chỉnh!`
+          : `Saved "${savedTemplate.name}" with custom calibrated coordinates!`,
+        'success'
+      );
+    }
     setIsLearnModalOpen(false);
-    appToast(
-      isVi
-        ? `Đã lưu mẫu "${created.name}" vào thư viện và học xong toàn bộ tọa độ chấm!`
-        : 'Template learned and saved successfully!',
-      'success'
-    );
   };
 
   // New Template basic form state
@@ -503,19 +664,19 @@ export const TemplatesTab: React.FC<TemplatesTabProps> = ({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 w-full md:w-auto">
           <button
             onClick={handleOpenLearnModal}
-            className="px-3.5 py-2 bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-700 hover:to-indigo-700 text-white font-bold rounded-xl text-xs shadow-sm transition flex items-center gap-1.5"
+            className="w-full sm:w-auto min-h-[42px] sm:min-h-[36px] px-3.5 py-2 bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-700 hover:to-indigo-700 text-white font-bold rounded-xl text-xs shadow-sm transition flex items-center justify-center gap-1.5"
           >
-            <Camera className="w-4 h-4 text-amber-300" />
-            <span>{isVi ? 'Tải Lên Mẫu 1000x500 & Nhận Diện Học' : 'Upload 1000x500 & Learn'}</span>
+            <Crosshair className="w-4 h-4 text-amber-300 shrink-0" />
+            <span>{isVi ? 'Tải Mẫu Mới & Căn Chỉnh Tọa Độ' : 'Upload & Calibrate Sheet'}</span>
           </button>
           <button
             onClick={() => setIsNewModalOpen(true)}
-            className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl text-xs transition flex items-center gap-1.5 border border-slate-300"
+            className="w-full sm:w-auto min-h-[42px] sm:min-h-[36px] px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl text-xs transition flex items-center justify-center gap-1.5 border border-slate-300"
           >
-            <Plus className="w-4 h-4" />
+            <Plus className="w-4 h-4 shrink-0" />
             <span>{isVi ? 'Tạo Nhanh' : 'Quick New'}</span>
           </button>
         </div>
@@ -524,7 +685,7 @@ export const TemplatesTab: React.FC<TemplatesTabProps> = ({
       {/* ACTIVE TEMPLATE BANNER */}
       <div className="p-4 bg-gradient-to-r from-indigo-900 to-indigo-800 text-white rounded-2xl flex flex-wrap items-center justify-between gap-3 shadow-sm">
         <div className="flex items-center space-x-3">
-          <div className="w-9 h-9 rounded-xl bg-white/10 flex items-center justify-center font-bold text-sm text-emerald-400">
+          <div className="w-9 h-9 rounded-xl bg-white/10 flex items-center justify-center font-bold text-sm text-emerald-400 shrink-0">
             ✓
           </div>
           <div>
@@ -538,12 +699,12 @@ export const TemplatesTab: React.FC<TemplatesTabProps> = ({
             <h3 className="text-sm sm:text-base font-bold text-white">{activeTemplate.name}</h3>
           </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
           {sessions.length > 0 && activeSession && onSelectSession && (
             <select
               value={activeSession.id}
               onChange={e => onSelectSession(e.target.value)}
-              className="text-xs font-bold px-2.5 py-1.5 rounded-lg bg-white/15 hover:bg-white/20 text-white border border-white/25 focus:outline-none"
+              className="w-full sm:w-auto min-h-[42px] sm:min-h-[34px] text-xs font-bold px-2.5 py-1.5 rounded-lg bg-white/15 hover:bg-white/20 text-white border border-white/25 focus:outline-none truncate"
               title="Chọn đợt chấm để gắn mẫu phiếu"
             >
               {sessions.map(s => (
@@ -607,10 +768,10 @@ export const TemplatesTab: React.FC<TemplatesTabProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-2 self-end sm:self-center">
+          <div className="grid grid-cols-2 sm:flex items-center gap-2 w-full sm:w-auto sm:self-center">
             <button
               onClick={handleResetSensitivity}
-              className="px-2.5 py-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-xl text-xs font-semibold transition flex items-center gap-1 border border-slate-200"
+              className="min-h-[40px] sm:min-h-[34px] px-2.5 py-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-xl text-xs font-semibold transition flex items-center justify-center gap-1 border border-slate-200"
               title="Khôi phục về mặc định 50%"
             >
               <RotateCcw className="w-3.5 h-3.5" />
@@ -618,7 +779,7 @@ export const TemplatesTab: React.FC<TemplatesTabProps> = ({
             </button>
             <button
               onClick={handleSaveSensitivity}
-              className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold transition shadow-sm flex items-center gap-1.5"
+              className="min-h-[40px] sm:min-h-[34px] px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold transition shadow-sm flex items-center justify-center gap-1.5"
             >
               <Check className="w-4 h-4" />
               <span>{isVi ? 'Lưu Cấu Hình' : 'Save Config'}</span>
@@ -975,37 +1136,47 @@ export const TemplatesTab: React.FC<TemplatesTabProps> = ({
                 </div>
               </div>
 
-              <div className="mt-4 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-1.5">
+              <div className="mt-4 pt-3 border-t border-slate-100 flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2">
+                <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 sm:gap-1.5 w-full sm:w-auto">
                   <button
                     onClick={() => setPreviewTemplate(tmpl)}
-                    className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-lg text-xs transition flex items-center gap-1"
+                    className="min-h-[42px] sm:min-h-[32px] px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-xl sm:rounded-lg text-xs transition flex items-center justify-center gap-1.5"
                     title="Xem trước mẫu phiếu"
                   >
-                    <Eye className="w-3.5 h-3.5" />
+                    <Eye className="w-3.5 h-3.5 shrink-0" />
                     <span>Xem Mẫu</span>
                   </button>
                   <button
                     onClick={() => copyTemplateToClipboard(tmpl)}
-                    className="px-2.5 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold rounded-lg text-xs transition flex items-center gap-1 border border-indigo-200"
+                    className="min-h-[42px] sm:min-h-[32px] px-2.5 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold rounded-xl sm:rounded-lg text-xs transition flex items-center justify-center gap-1.5 border border-indigo-200"
                     title="Sao chép ảnh vào clipboard để dán Ctrl+V vào Word"
                   >
-                    <Copy className="w-3.5 h-3.5" />
+                    <Copy className="w-3.5 h-3.5 shrink-0" />
                     <span>Sao Chép (Ctrl+V)</span>
                   </button>
                   <button
                     onClick={() => downloadTemplateImage(tmpl)}
-                    className="px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-bold rounded-lg text-xs transition flex items-center gap-1 border border-emerald-200"
+                    className="min-h-[42px] sm:min-h-[32px] px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-bold rounded-xl sm:rounded-lg text-xs transition flex items-center justify-center gap-1.5 border border-emerald-200"
                     title="Tải ảnh PNG độ nét cao"
                   >
-                    <Download className="w-3.5 h-3.5" />
+                    <Download className="w-3.5 h-3.5 shrink-0" />
                     <span>Tải Ảnh</span>
                   </button>
+                  {!tmpl.isPreset && onUpdateTemplate && (
+                    <button
+                      onClick={() => handleOpenEditCustomTemplate(tmpl)}
+                      className="min-h-[42px] sm:min-h-[32px] px-2.5 py-1.5 bg-violet-50 hover:bg-violet-100 text-violet-700 font-bold rounded-xl sm:rounded-lg text-xs transition flex items-center justify-center gap-1.5 border border-violet-200"
+                      title="Mở bộ kéo-thả căn chỉnh vị trí từng vùng ô tô trên mẫu phiếu này"
+                    >
+                      <Crosshair className="w-3.5 h-3.5 shrink-0" />
+                      <span>Căn Tọa Độ</span>
+                    </button>
+                  )}
                 </div>
 
                 {!isCurrent && (
                   <span
-                    className="px-2.5 py-1.5 bg-slate-50 text-slate-500 border border-slate-200 font-semibold rounded-lg text-[11px]"
+                    className="px-2.5 py-1.5 bg-slate-50 text-slate-500 border border-slate-200 font-semibold rounded-lg text-[11px] text-center sm:text-left"
                     title="Mẫu phiếu được cố định theo từng đợt chấm. Vào mục Sửa đợt chấm để thay đổi mẫu phiếu."
                   >
                     Đổi mẫu tại &ldquo;Sửa đợt chấm&rdquo;
@@ -1020,10 +1191,10 @@ export const TemplatesTab: React.FC<TemplatesTabProps> = ({
       {/* MODAL: PREVIEW & EXPORT TO WORD */}
       {previewTemplate && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
-          <div className="bg-white rounded-2xl shadow-2xl max-w-4xl w-full max-h-[92vh] overflow-hidden flex flex-col">
-            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between bg-slate-50">
-              <div>
-                <h3 className="text-sm sm:text-base font-bold text-slate-800">
+          <div className="bg-white rounded-2xl shadow-2xl max-w-4xl w-full max-h-[92dvh] overflow-hidden flex flex-col">
+            <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-2 bg-slate-50">
+              <div className="min-w-0">
+                <h3 className="text-sm sm:text-base font-bold text-slate-800 truncate">
                   Ảnh Mẫu Phiếu Chấm Chuẩn OMR: {previewTemplate.name}
                 </h3>
                 <p className="text-[11px] text-slate-500">
@@ -1032,7 +1203,7 @@ export const TemplatesTab: React.FC<TemplatesTabProps> = ({
               </div>
               <button
                 onClick={() => setPreviewTemplate(null)}
-                className="text-slate-400 hover:text-slate-600 p-1.5 rounded-lg"
+                className="w-10 h-10 sm:w-8 sm:h-8 flex items-center justify-center text-slate-400 hover:text-slate-600 hover:bg-slate-200/70 rounded-xl shrink-0"
               >
                 ✕
               </button>
@@ -1070,26 +1241,26 @@ export const TemplatesTab: React.FC<TemplatesTabProps> = ({
               </div>
             </div>
 
-            <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2">
+            <div className="px-4 sm:px-5 py-3 border-t border-slate-200 bg-slate-50 grid grid-cols-2 sm:flex sm:flex-wrap items-center justify-end gap-2">
               <button
                 onClick={() => setPreviewTemplate(null)}
-                className="px-3.5 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 text-xs font-semibold rounded-xl"
+                className="col-span-2 sm:col-span-1 min-h-[42px] sm:min-h-[36px] px-3.5 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 text-xs font-semibold rounded-xl"
               >
                 Đóng
               </button>
               <button
                 onClick={() => copyTemplateToClipboard(previewTemplate)}
-                className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl shadow-sm transition flex items-center gap-1.5"
+                className="min-h-[42px] sm:min-h-[36px] px-3 sm:px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl shadow-sm transition flex items-center justify-center gap-1.5"
               >
-                <Copy className="w-4 h-4" />
-                <span>Sao Chép Ảnh (Ctrl + V)</span>
+                <Copy className="w-4 h-4 shrink-0" />
+                <span>Sao Chép Ảnh</span>
               </button>
               <button
                 onClick={() => downloadTemplateImage(previewTemplate)}
-                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl shadow-sm transition flex items-center gap-1.5"
+                className="min-h-[42px] sm:min-h-[36px] px-3 sm:px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl shadow-sm transition flex items-center justify-center gap-1.5"
               >
-                <Download className="w-4 h-4" />
-                <span>Tải Ảnh Mẫu (PNG)</span>
+                <Download className="w-4 h-4 shrink-0" />
+                <span>Tải Ảnh (PNG)</span>
               </button>
             </div>
           </div>
@@ -1098,18 +1269,21 @@ export const TemplatesTab: React.FC<TemplatesTabProps> = ({
 
       {/* MODAL: CREATE NEW TEMPLATE */}
       {isNewModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl shadow-xl max-w-md w-full overflow-hidden flex flex-col">
-            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
+          <div className="bg-white rounded-2xl shadow-xl max-w-md w-full max-h-[92dvh] overflow-hidden flex flex-col">
+            <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 flex items-center justify-between bg-slate-50">
               <h3 className="text-sm sm:text-base font-bold text-slate-800">
                 Tạo Mẫu Phiếu Chấm Mới
               </h3>
-              <button onClick={() => setIsNewModalOpen(false)} className="text-slate-400 hover:text-slate-600">
+              <button
+                onClick={() => setIsNewModalOpen(false)}
+                className="w-10 h-10 sm:w-8 sm:h-8 flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-600 hover:bg-slate-200/70"
+              >
                 ✕
               </button>
             </div>
 
-            <div className="p-5 space-y-3.5 text-xs">
+            <div className="p-4 sm:p-5 space-y-3.5 text-xs overflow-y-auto flex-1">
               <div>
                 <label className="block font-bold text-slate-700 mb-1">Tên mẫu phiếu:</label>
                 <input
@@ -1194,16 +1368,16 @@ export const TemplatesTab: React.FC<TemplatesTabProps> = ({
               )}
             </div>
 
-            <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2">
+            <div className="px-4 sm:px-5 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2">
               <button
                 onClick={() => setIsNewModalOpen(false)}
-                className="px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 text-xs font-medium rounded-xl"
+                className="min-h-[42px] sm:min-h-[36px] px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 text-xs font-medium rounded-xl"
               >
                 Hủy
               </button>
               <button
                 onClick={handleCreateNew}
-                className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl shadow-sm transition"
+                className="flex-1 sm:flex-none min-h-[42px] sm:min-h-[36px] px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl shadow-sm transition"
               >
                 Lưu Mẫu Phiếu
               </button>
@@ -1212,156 +1386,224 @@ export const TemplatesTab: React.FC<TemplatesTabProps> = ({
         </div>
       )}
 
-      {/* MODAL: UPLOAD 1000x500 & LEARN TEMPLATE */}
+      {/* MODAL: UPLOAD CUSTOM SHEET & INTERACTIVE DRAG-RESIZE COORDINATE CALIBRATOR */}
       {isLearnModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4">
-          <div className="bg-white rounded-2xl shadow-2xl max-w-5xl w-full max-h-[96vh] overflow-hidden flex flex-col">
+        <div className="fixed inset-0 z-50 bg-slate-900/65 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4">
+          <div className="bg-white rounded-2xl shadow-2xl max-w-6xl w-full max-h-[96dvh] overflow-hidden flex flex-col">
             {/* Modal Header */}
-            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between bg-slate-50">
-              <div className="flex items-center gap-2">
-                <div className="w-8 h-8 rounded-lg bg-indigo-100 text-indigo-700 flex items-center justify-center font-bold">
-                  <Camera className="w-4 h-4" />
+            <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-2 bg-slate-50">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-lg bg-indigo-100 text-indigo-700 flex items-center justify-center font-bold shrink-0">
+                  <Crosshair className="w-4 h-4" />
                 </div>
-                <div>
-                  <h3 className="text-sm sm:text-base font-bold text-slate-800">
-                    {isVi ? 'Tải Lên Mẫu Phiếu 1000x500 & Nhận Diện Mẫu Học' : 'Upload 1000x500 Sheet & Learn Template'}
+                <div className="min-w-0">
+                  <h3 className="text-sm sm:text-base font-bold text-slate-800 truncate">
+                    {editingTemplateId
+                      ? isVi
+                        ? `Căn Chỉnh Tọa Độ: ${learnTmplName}`
+                        : `Calibrate Coordinates: ${learnTmplName}`
+                      : isVi
+                        ? 'Tải Lên Mẫu Phiếu Bất Kỳ & Căn Chỉnh Tọa Độ Ô Tô'
+                        : 'Upload Custom Sheet & Calibrate Bubble Coordinates'}
                   </h3>
                   <p className="text-[11px] text-slate-500">
                     {isVi
-                      ? 'Chọn các phần thi (I, II, III, IV), tải ảnh mẫu chuẩn 1000x500, app tự động học vị trí và lưu lại cho các lần chấm sau.'
-                      : 'Configure sections (I, II, III, IV), upload 1000x500 template, app learns bubble coordinates for future sessions.'}
+                      ? 'Tải ảnh mẫu phiếu tự thiết kế, kéo-thả & co giãn từng khung lưới cho khớp đúng vòng tròn in trên giấy, rồi lưu để chấm chính xác.'
+                      : 'Upload any custom sheet, drag & resize bubble grids to match printed circles, then save.'}
                   </p>
                 </div>
               </div>
               <button
                 onClick={() => setIsLearnModalOpen(false)}
-                className="text-slate-400 hover:text-slate-600 p-1.5 rounded-lg"
+                className="w-10 h-10 sm:w-8 sm:h-8 flex items-center justify-center text-slate-400 hover:text-slate-600 hover:bg-slate-200/70 rounded-xl shrink-0"
               >
                 ✕
               </button>
             </div>
 
             {/* Modal Body */}
-            <div className="p-4 sm:p-5 overflow-y-auto space-y-4 flex-1 bg-slate-50/50">
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-                {/* LEFT: SETTINGS & 4 SECTIONS */}
-                <div className="lg:col-span-5 space-y-3.5 text-xs">
+            <div className="p-3.5 sm:p-5 overflow-y-auto flex-1 bg-slate-50/50">
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                {/* LEFT: CONFIGURATION DECK (4 cols) */}
+                <div className="lg:col-span-4 space-y-3 text-xs">
                   {/* Upload Image Box */}
                   <div className="p-3 bg-white border border-slate-200 rounded-xl space-y-2 shadow-xs">
-                    <label className="block font-bold text-slate-800">Ảnh mẫu phiếu thi:</label>
+                    <label className="block font-bold text-slate-800">1. Ảnh mẫu phiếu thi:</label>
                     <div className="flex gap-2">
                       <button
+                        type="button"
                         onClick={() => fileUploadInputRef.current?.click()}
-                        className="flex-1 py-2 px-3 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold rounded-lg border border-indigo-200 flex items-center justify-center gap-1.5 transition"
+                        disabled={isAnalyzing}
+                        className="flex-1 min-h-[42px] sm:min-h-[36px] py-2 px-3 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-lg flex items-center justify-center gap-1.5 transition"
                       >
                         <Upload className="w-3.5 h-3.5" />
-                        <span>Tải ảnh từ máy</span>
+                        <span>{isAnalyzing ? 'Đang xử lý...' : 'Tải ảnh từ máy'}</span>
                       </button>
                       <button
+                        type="button"
                         onClick={() => {
-                          const dummyTmpl: ExamTemplate = {
-                            id: 'sample',
-                            name: learnTmplName,
-                            gradeLevel: learnTmplGrade,
-                            hasPart1: hasP1,
-                            p1Count: hasP1 ? learnP1Count : 0,
-                            p1ScoreEach: learnP1Score,
-                            hasPart2: hasP2,
-                            p2Count: hasP2 ? learnP2Count : 0,
-                            p2Mode: learnP2Mode,
-                            p2ScoreEach: learnP2Score,
-                            hasPart3: hasP3,
-                            p3Count: hasP3 ? learnP3Count : 0,
-                            p3ScoreEach: learnP3Score,
-                            hasPart4: hasP4,
-                            p4Count: hasP4 ? learnP4Count : 0,
-                            p4ScoreEach: learnP4Score,
-                            description: '',
-                            isPreset: false
-                          };
-                          const c = generateBlankSheetCanvas(dummyTmpl);
-                          const url = c.toDataURL('image/png');
-                          setUploadedImageSrc(url);
-                          runCalibration(c);
+                          const opts = buildCurrentLearnOptions();
+                          const c = buildStandardDummyCanvas(opts);
+                          prepareSheetFromSource(c, createDefaultCalibrationBlocks(opts));
                         }}
-                        className="py-2 px-3 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-lg border border-slate-300 transition"
-                        title="Tạo khung mẫu chuẩn tỷ lệ 1000x500 theo cấu hình hiện tại"
+                        className="min-h-[42px] sm:min-h-[36px] py-2 px-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-lg border border-slate-300 transition"
+                        title="Tạo khung mẫu chuẩn 1000x500 theo cấu hình hiện tại"
                       >
-                        Khung mẫu chuẩn
+                        Khung chuẩn
                       </button>
                     </div>
                   </div>
 
                   {/* General Info */}
-                  <div className="p-3 bg-white border border-slate-200 rounded-xl space-y-2.5 shadow-xs">
+                  <div className="p-3 bg-white border border-slate-200 rounded-xl space-y-2 shadow-xs">
                     <div>
                       <label className="block font-bold text-slate-700 mb-1">Tên mẫu phiếu:</label>
                       <input
                         type="text"
                         value={learnTmplName}
                         onChange={e => setLearnTmplName(e.target.value)}
-                        placeholder="Ví dụ: Phiếu 4 Dạng Bài KHTN 8 - Giữa HK2"
+                        placeholder="Ví dụ: Phiếu Tự Thiết Kế Tin 8 (7đ)..."
                         className="w-full bg-slate-50 border border-slate-300 text-slate-800 text-xs font-semibold px-2.5 py-1.5 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
                       />
                     </div>
-                    <div>
-                      <label className="block font-bold text-slate-700 mb-1">Khối lớp:</label>
-                      <input
-                        type="text"
-                        value={learnTmplGrade}
-                        onChange={e => setLearnTmplGrade(e.target.value)}
-                        className="w-full bg-slate-50 border border-slate-300 text-slate-800 text-xs font-semibold px-2.5 py-1.5 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                      />
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex-1">
+                        <label className="block font-bold text-slate-700 mb-1">Khối lớp:</label>
+                        <input
+                          type="text"
+                          value={learnTmplGrade}
+                          onChange={e => setLearnTmplGrade(e.target.value)}
+                          className="w-full bg-slate-50 border border-slate-300 text-slate-800 text-xs font-semibold px-2.5 py-1.5 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                        />
+                      </div>
+                      <div className="text-right pt-4 shrink-0">
+                        <div className="text-[10px] font-semibold text-slate-500 uppercase">Tổng điểm</div>
+                        <div className="text-sm font-extrabold text-indigo-700 tabular-nums">
+                          {learnMaxTotalScore}đ
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Mã đề & SBD config */}
+                  <div className="p-3 bg-white border border-slate-200 rounded-xl space-y-2 shadow-xs">
+                    <span className="font-bold text-slate-700 block uppercase tracking-wider text-[10px]">
+                      2. Vùng Mã Đề & Số Báo Danh:
+                    </span>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <span className="text-[11px] text-slate-600 font-medium">Số cột Mã đề:</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={6}
+                          value={examCodeColsCount}
+                          onChange={e => {
+                            const v = Math.max(1, Math.min(6, Number(e.target.value) || 3));
+                            setExamCodeColsCount(v);
+                            syncBlocksForOptions(buildCurrentLearnOptions({ examCodeColsCount: v }));
+                          }}
+                          className="w-full bg-slate-50 border border-slate-300 rounded px-2 py-1 text-center font-bold tabular-nums"
+                        />
+                      </div>
+                      <div>
+                        <label className="flex items-center justify-between text-[11px] text-slate-600 font-medium">
+                          <span>Số cột SBD:</span>
+                          <input
+                            type="checkbox"
+                            checked={hasSbd}
+                            onChange={e => {
+                              const checked = e.target.checked;
+                              setHasSbd(checked);
+                              syncBlocksForOptions(buildCurrentLearnOptions({ hasSbd: checked }));
+                            }}
+                            className="w-3.5 h-3.5 accent-sky-600"
+                            title="Bật/tắt vùng Số Báo Danh trên phiếu"
+                          />
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={10}
+                          disabled={!hasSbd}
+                          value={sbdColsCount}
+                          onChange={e => {
+                            const v = Math.max(1, Math.min(10, Number(e.target.value) || 6));
+                            setSbdColsCount(v);
+                            syncBlocksForOptions(buildCurrentLearnOptions({ sbdColsCount: v }));
+                          }}
+                          className="w-full bg-slate-50 disabled:opacity-40 border border-slate-300 rounded px-2 py-1 text-center font-bold tabular-nums"
+                        />
+                      </div>
                     </div>
                   </div>
 
                   {/* 4 SECTIONS CONFIGURATION */}
                   <div className="space-y-2">
                     <span className="font-bold text-slate-700 block uppercase tracking-wider text-[10px]">
-                      Cấu Hình 4 Phần Thi Tham Gia:
+                      3. Cấu Hình Các Phần Thi Trên Phiếu:
                     </span>
 
                     {/* Section I */}
-                    <div className={`p-2.5 rounded-xl border transition ${hasP1 ? 'bg-indigo-50/60 border-indigo-300' : 'bg-white border-slate-200 opacity-60'}`}>
+                    <div className={`p-2.5 rounded-xl border transition ${hasP1 ? 'bg-indigo-50/60 border-indigo-300' : 'bg-white border-slate-200 opacity-65'}`}>
                       <div className="flex items-center justify-between">
                         <label className="flex items-center gap-2 cursor-pointer font-bold text-slate-800">
                           <input
                             type="checkbox"
                             checked={hasP1}
                             onChange={e => {
-                              setHasP1(e.target.checked);
-                              setTimeout(runCalibration, 50);
+                              const checked = e.target.checked;
+                              setHasP1(checked);
+                              syncBlocksForOptions(
+                                buildCurrentLearnOptions({ hasPart1: checked, p1Count: checked ? learnP1Count : 0 })
+                              );
                             }}
-                            className="w-4 h-4 text-indigo-600 rounded"
+                            className="w-4 h-4 accent-indigo-600 rounded"
                           />
-                          <span>I. Trắc nghiệm nhiều lựa chọn</span>
+                          <span>I. Trắc nghiệm (A, B, C, D)</span>
                         </label>
-                        <span className="text-[11px] font-bold text-indigo-700">A, B, C, D</span>
                       </div>
                       {hasP1 && (
-                        <div className="grid grid-cols-2 gap-2 mt-2 pt-2 border-t border-indigo-100">
+                        <div className="grid grid-cols-3 gap-1.5 mt-2 pt-2 border-t border-indigo-100">
                           <div>
-                            <span className="text-[11px] text-slate-600 font-medium">Số câu:</span>
+                            <span className="text-[10px] text-slate-600 font-medium">Số câu:</span>
                             <input
                               type="number"
                               min={1}
                               max={40}
                               value={learnP1Count}
                               onChange={e => {
-                                setLearnP1Count(Number(e.target.value));
-                                setTimeout(runCalibration, 50);
+                                const v = Math.max(1, Math.min(40, Number(e.target.value) || 1));
+                                setLearnP1Count(v);
+                                syncBlocksForOptions(buildCurrentLearnOptions({ p1Count: v }));
                               }}
-                              className="w-full bg-white border border-slate-300 rounded px-2 py-1 text-center font-bold"
+                              className="w-full bg-white border border-slate-300 rounded px-1.5 py-1 text-center font-bold tabular-nums"
                             />
                           </div>
                           <div>
-                            <span className="text-[11px] text-slate-600 font-medium">Điểm/câu:</span>
+                            <span className="text-[10px] text-slate-600 font-medium">Câu / cột:</span>
+                            <input
+                              type="number"
+                              min={4}
+                              max={25}
+                              value={learnP1RowsPerCol}
+                              onChange={e => {
+                                const v = Math.max(4, Math.min(25, Number(e.target.value) || 12));
+                                setLearnP1RowsPerCol(v);
+                                syncBlocksForOptions(buildCurrentLearnOptions({ p1RowsPerCol: v }));
+                              }}
+                              className="w-full bg-white border border-slate-300 rounded px-1.5 py-1 text-center font-bold tabular-nums"
+                            />
+                          </div>
+                          <div>
+                            <span className="text-[10px] text-slate-600 font-medium">Điểm/câu:</span>
                             <input
                               type="number"
                               step={0.05}
+                              min={0}
                               value={learnP1Score}
                               onChange={e => setLearnP1Score(Number(e.target.value))}
-                              className="w-full bg-white border border-slate-300 rounded px-2 py-1 text-center font-bold"
+                              className="w-full bg-white border border-slate-300 rounded px-1.5 py-1 text-center font-bold tabular-nums"
                             />
                           </div>
                         </div>
@@ -1369,43 +1611,46 @@ export const TemplatesTab: React.FC<TemplatesTabProps> = ({
                     </div>
 
                     {/* Section II */}
-                    <div className={`p-2.5 rounded-xl border transition ${hasP2 ? 'bg-purple-50/60 border-purple-300' : 'bg-white border-slate-200 opacity-60'}`}>
+                    <div className={`p-2.5 rounded-xl border transition ${hasP2 ? 'bg-purple-50/60 border-purple-300' : 'bg-white border-slate-200 opacity-65'}`}>
                       <div className="flex items-center justify-between">
                         <label className="flex items-center gap-2 cursor-pointer font-bold text-slate-800">
                           <input
                             type="checkbox"
                             checked={hasP2}
                             onChange={e => {
-                              setHasP2(e.target.checked);
-                              setTimeout(runCalibration, 50);
+                              const checked = e.target.checked;
+                              setHasP2(checked);
+                              syncBlocksForOptions(
+                                buildCurrentLearnOptions({ hasPart2: checked, p2Count: checked ? learnP2Count : 0 })
+                              );
                             }}
-                            className="w-4 h-4 text-purple-600 rounded"
+                            className="w-4 h-4 accent-purple-600 rounded"
                           />
-                          <span>II. Đúng / Sai</span>
+                          <span>II. Đúng / Sai (a, b, c, d)</span>
                         </label>
-                        <span className="text-[11px] font-bold text-purple-700">a, b, c, d (Đ/S)</span>
                       </div>
                       {hasP2 && (
-                        <div className="grid grid-cols-2 gap-2 mt-2 pt-2 border-t border-purple-100">
+                        <div className="grid grid-cols-2 gap-1.5 mt-2 pt-2 border-t border-purple-100">
                           <div>
-                            <span className="text-[11px] text-slate-600 font-medium">Số câu:</span>
+                            <span className="text-[10px] text-slate-600 font-medium">Số câu (mỗi câu 4 ý):</span>
                             <input
                               type="number"
                               min={1}
                               max={8}
                               value={learnP2Count}
                               onChange={e => {
-                                setLearnP2Count(Number(e.target.value));
-                                setTimeout(runCalibration, 50);
+                                const v = Math.max(1, Math.min(8, Number(e.target.value) || 1));
+                                setLearnP2Count(v);
+                                syncBlocksForOptions(buildCurrentLearnOptions({ p2Count: v }));
                               }}
-                              className="w-full bg-white border border-slate-300 rounded px-2 py-1 text-center font-bold"
+                              className="w-full bg-white border border-slate-300 rounded px-2 py-1 text-center font-bold tabular-nums"
                             />
                           </div>
                           <div>
-                            <span className="text-[11px] text-slate-600 font-medium">Cách tính điểm:</span>
+                            <span className="text-[10px] text-slate-600 font-medium">Cách tính điểm:</span>
                             <select
                               value={learnP2Mode}
-                              onChange={e => setLearnP2Mode(e.target.value as any)}
+                              onChange={e => setLearnP2Mode(e.target.value as 'equal' | 'ladder')}
                               className="w-full bg-white border border-slate-300 rounded px-1.5 py-1 text-[11px] font-bold"
                             >
                               <option value="equal">Đều theo ý</option>
@@ -1414,14 +1659,14 @@ export const TemplatesTab: React.FC<TemplatesTabProps> = ({
                           </div>
                           {learnP2Mode === 'equal' && (
                             <div className="col-span-2">
-                              <span className="text-[11px] text-slate-600 font-medium">Điểm/ý (a, b, c, d):</span>
+                              <span className="text-[10px] text-slate-600 font-medium">Điểm/ý (a, b, c, d):</span>
                               <input
                                 type="number"
                                 step={0.05}
                                 min={0}
                                 value={learnP2Score}
                                 onChange={e => setLearnP2Score(Number(e.target.value))}
-                                className="w-full bg-white border border-slate-300 rounded px-2 py-1 text-center font-bold"
+                                className="w-full bg-white border border-slate-300 rounded px-2 py-1 text-center font-bold tabular-nums"
                               />
                             </div>
                           )}
@@ -1430,46 +1675,65 @@ export const TemplatesTab: React.FC<TemplatesTabProps> = ({
                     </div>
 
                     {/* Section III */}
-                    <div className={`p-2.5 rounded-xl border transition ${hasP3 ? 'bg-amber-50/60 border-amber-300' : 'bg-white border-slate-200 opacity-60'}`}>
+                    <div className={`p-2.5 rounded-xl border transition ${hasP3 ? 'bg-amber-50/60 border-amber-300' : 'bg-white border-slate-200 opacity-65'}`}>
                       <div className="flex items-center justify-between">
                         <label className="flex items-center gap-2 cursor-pointer font-bold text-slate-800">
                           <input
                             type="checkbox"
                             checked={hasP3}
                             onChange={e => {
-                              setHasP3(e.target.checked);
-                              setTimeout(runCalibration, 50);
+                              const checked = e.target.checked;
+                              setHasP3(checked);
+                              syncBlocksForOptions(
+                                buildCurrentLearnOptions({ hasPart3: checked, p3Count: checked ? learnP3Count : 0 })
+                              );
                             }}
-                            className="w-4 h-4 text-amber-600 rounded"
+                            className="w-4 h-4 accent-amber-600 rounded"
                           />
-                          <span>III. Ghép nối</span>
+                          <span>III. Ghép nối (Tô A–D)</span>
                         </label>
-                        <span className="text-[11px] font-bold text-amber-700">Cặp nối (A, B, C, D)</span>
                       </div>
                       {hasP3 && (
-                        <div className="grid grid-cols-2 gap-2 mt-2 pt-2 border-t border-amber-100">
+                        <div className="grid grid-cols-3 gap-1.5 mt-2 pt-2 border-t border-amber-100">
                           <div>
-                            <span className="text-[11px] text-slate-600 font-medium">Số câu / cặp:</span>
+                            <span className="text-[10px] text-slate-600 font-medium">Số ý/cặp:</span>
                             <input
                               type="number"
                               min={1}
-                              max={6}
+                              max={20}
                               value={learnP3Count}
                               onChange={e => {
-                                setLearnP3Count(Number(e.target.value));
-                                setTimeout(runCalibration, 50);
+                                const v = Math.max(1, Math.min(20, Number(e.target.value) || 1));
+                                setLearnP3Count(v);
+                                syncBlocksForOptions(buildCurrentLearnOptions({ p3Count: v }));
                               }}
-                              className="w-full bg-white border border-slate-300 rounded px-2 py-1 text-center font-bold"
+                              className="w-full bg-white border border-slate-300 rounded px-1.5 py-1 text-center font-bold tabular-nums"
                             />
                           </div>
                           <div>
-                            <span className="text-[11px] text-slate-600 font-medium">Điểm/cặp:</span>
+                            <span className="text-[10px] text-slate-600 font-medium">Dòng / cột:</span>
+                            <input
+                              type="number"
+                              min={2}
+                              max={12}
+                              value={learnP3RowsPerCol}
+                              onChange={e => {
+                                const v = Math.max(2, Math.min(12, Number(e.target.value) || 4));
+                                setLearnP3RowsPerCol(v);
+                                syncBlocksForOptions(buildCurrentLearnOptions({ p3RowsPerCol: v }));
+                              }}
+                              className="w-full bg-white border border-slate-300 rounded px-1.5 py-1 text-center font-bold tabular-nums"
+                            />
+                          </div>
+                          <div>
+                            <span className="text-[10px] text-slate-600 font-medium">Điểm/ý:</span>
                             <input
                               type="number"
                               step={0.05}
+                              min={0}
                               value={learnP3Score}
                               onChange={e => setLearnP3Score(Number(e.target.value))}
-                              className="w-full bg-white border border-slate-300 rounded px-2 py-1 text-center font-bold"
+                              className="w-full bg-white border border-slate-300 rounded px-1.5 py-1 text-center font-bold tabular-nums"
                             />
                           </div>
                         </div>
@@ -1477,138 +1741,101 @@ export const TemplatesTab: React.FC<TemplatesTabProps> = ({
                     </div>
 
                     {/* Section IV */}
-                    <div className={`p-2.5 rounded-xl border transition ${hasP4 ? 'bg-emerald-50/60 border-emerald-300' : 'bg-white border-slate-200 opacity-60'}`}>
+                    <div className={`p-2.5 rounded-xl border transition ${hasP4 ? 'bg-emerald-50/60 border-emerald-300' : 'bg-white border-slate-200 opacity-65'}`}>
                       <div className="flex items-center justify-between">
                         <label className="flex items-center gap-2 cursor-pointer font-bold text-slate-800">
                           <input
                             type="checkbox"
                             checked={hasP4}
                             onChange={e => {
-                              setHasP4(e.target.checked);
-                              setTimeout(runCalibration, 50);
+                              const checked = e.target.checked;
+                              setHasP4(checked);
+                              syncBlocksForOptions(
+                                buildCurrentLearnOptions({ hasPart4: checked, p4Count: checked ? learnP4Count : 0 })
+                              );
                             }}
-                            className="w-4 h-4 text-emerald-600 rounded"
+                            className="w-4 h-4 accent-emerald-600 rounded"
                           />
-                          <span>IV. Điền khuyết / Trả lời ngắn</span>
+                          <span>IV. Điền khuyết / Tô A–D</span>
                         </label>
-                        <span className="text-[11px] font-bold text-emerald-700">Ô từ khóa / số</span>
                       </div>
                       {hasP4 && (
-                        <div className="grid grid-cols-2 gap-2 mt-2 pt-2 border-t border-emerald-100">
+                        <div className="grid grid-cols-2 gap-1.5 mt-2 pt-2 border-t border-emerald-100">
+                          <div className="col-span-2">
+                            <span className="text-[10px] text-slate-600 font-medium">Kiểu nhận diện Phần IV:</span>
+                            <select
+                              value={learnP4Mode}
+                              onChange={e => {
+                                const m = e.target.value as 'bubbles' | 'text';
+                                setLearnP4Mode(m);
+                                syncBlocksForOptions(buildCurrentLearnOptions({ p4Mode: m }));
+                              }}
+                              className="w-full bg-white border border-slate-300 rounded px-2 py-1 text-[11px] font-bold"
+                            >
+                              <option value="bubbles">Tô tròn A, B, C, D (Chấm tự động 100%)</option>
+                              <option value="text">Ô điền chữ / số tự do</option>
+                            </select>
+                          </div>
                           <div>
-                            <span className="text-[11px] text-slate-600 font-medium">Số câu:</span>
+                            <span className="text-[10px] text-slate-600 font-medium">Số câu/ý:</span>
                             <input
                               type="number"
                               min={1}
-                              max={6}
+                              max={16}
                               value={learnP4Count}
                               onChange={e => {
-                                setLearnP4Count(Number(e.target.value));
-                                setTimeout(runCalibration, 50);
+                                const v = Math.max(1, Math.min(16, Number(e.target.value) || 1));
+                                setLearnP4Count(v);
+                                syncBlocksForOptions(buildCurrentLearnOptions({ p4Count: v }));
                               }}
-                              className="w-full bg-white border border-slate-300 rounded px-2 py-1 text-center font-bold"
+                              className="w-full bg-white border border-slate-300 rounded px-2 py-1 text-center font-bold tabular-nums"
                             />
                           </div>
                           <div>
-                            <span className="text-[11px] text-slate-600 font-medium">Điểm/câu:</span>
+                            <span className="text-[10px] text-slate-600 font-medium">Điểm/câu:</span>
                             <input
                               type="number"
                               step={0.05}
+                              min={0}
                               value={learnP4Score}
                               onChange={e => setLearnP4Score(Number(e.target.value))}
-                              className="w-full bg-white border border-slate-300 rounded px-2 py-1 text-center font-bold"
+                              className="w-full bg-white border border-slate-300 rounded px-2 py-1 text-center font-bold tabular-nums"
                             />
                           </div>
                         </div>
                       )}
                     </div>
                   </div>
-
-                  <p className="text-[11px] text-slate-500 pt-1">
-                    Mẫu sau khi lưu sẽ xuất hiện trong thư viện để chọn khi <strong>Tạo Đợt Chấm Mới</strong> hoặc trong mục <strong>Sửa đợt chấm</strong>.
-                  </p>
                 </div>
 
-                {/* RIGHT: INTERACTIVE 1000x500 CALIBRATION PREVIEW */}
-                <div className="lg:col-span-7 space-y-3">
-                  <div className="bg-white p-3 rounded-2xl border border-slate-200 shadow-sm space-y-2.5">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-1.5">
-                        <ScanLine className="w-4 h-4 text-indigo-600" />
-                        <span className="font-bold text-slate-800 text-xs">
-                          Khung Nhận Diện Tọa Độ 1000 x 500 px
-                        </span>
-                      </div>
-                      <button
-                        onClick={() => runCalibration()}
-                        disabled={isAnalyzing}
-                        className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold rounded-lg border border-slate-300 flex items-center gap-1 transition"
-                      >
-                        <Sparkles className="w-3 h-3 text-amber-500" />
-                        <span>{isAnalyzing ? 'Đang phân tích...' : 'Cập nhật tọa độ'}</span>
-                      </button>
-                    </div>
+                {/* RIGHT: INTERACTIVE DRAG-AND-RESIZE CALIBRATOR STAGE (8 cols) */}
+                <div className="lg:col-span-8 space-y-2.5">
+                  <TemplateCalibratorCanvas
+                    canonicalImageUrl={canonicalImageUrl}
+                    canonicalCanvas={canonicalCanvas}
+                    foundCorners={foundCorners}
+                    blocks={calibrationBlocks}
+                    onChangeBlocks={setCalibrationBlocks}
+                    onResetBlocks={() => syncBlocksForOptions(buildCurrentLearnOptions(), false)}
+                    isVi={isVi}
+                  />
 
-                    {/* Canvas view */}
-                    <div className="bg-slate-900 rounded-xl p-1.5 flex items-center justify-center border border-slate-300 shadow-inner overflow-hidden min-h-[220px]">
-                      {calibratedPreviewUrl ? (
-                        <img
-                          src={calibratedPreviewUrl}
-                          alt="Calibrated Preview"
-                          className="max-w-full h-auto object-contain rounded"
-                        />
-                      ) : (
-                        <div className="text-slate-400 text-xs text-center py-10">
-                          Đang khởi tạo khung chuẩn 1000x500...
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Color Legend */}
-                    <div className="p-2.5 bg-slate-50 rounded-xl border border-slate-200 grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px]">
-                      <div className="flex items-center gap-1.5">
-                        <span className="w-3 h-3 rounded-xs bg-emerald-500 inline-block flex-shrink-0" />
-                        <span className="text-slate-600">4 Mốc Góc Đen (16px)</span>
-                      </div>
-                      <div className="flex items-center gap-1.5">
-                        <span className="w-3 h-3 rounded-xs bg-blue-500 inline-block flex-shrink-0" />
-                        <span className="text-slate-600">Mã Đề + SBD (6 Cột)</span>
-                      </div>
-                      <div className="flex items-center gap-1.5">
-                        <span className="w-3 h-3 rounded-xs bg-indigo-600 inline-block flex-shrink-0" />
-                        <span className="text-slate-600">Phần I (Trắc nghiệm)</span>
-                      </div>
-                      <div className="flex items-center gap-1.5">
-                        <span className="w-3 h-3 rounded-xs bg-purple-600 inline-block flex-shrink-0" />
-                        <span className="text-slate-600">Phần II (Đúng/Sai)</span>
-                      </div>
-                      <div className="flex items-center gap-1.5">
-                        <span className="w-3 h-3 rounded-xs bg-amber-500 inline-block flex-shrink-0" />
-                        <span className="text-slate-600">Phần III (Ghép nối)</span>
-                      </div>
-                      <div className="flex items-center gap-1.5">
-                        <span className="w-3 h-3 rounded-xs bg-emerald-600 inline-block flex-shrink-0" />
-                        <span className="text-slate-600">Phần IV (Điền khuyết)</span>
-                      </div>
-                    </div>
-
-                    <div className="p-2.5 bg-blue-50/70 border border-blue-200 rounded-xl text-[11px] text-blue-900 space-y-1">
-                      <strong>💡 Cơ chế nhận diện mẫu học thông minh:</strong>
-                      <p className="text-slate-600">
-                        Hệ thống tự động nắn phẳng (Perspective Warp) theo 4 góc định vị, căn chỉnh tọa độ tâm các bong bóng cho từng phần thi đã chọn và lưu vĩnh viễn vào hệ thống.
-                      </p>
-                    </div>
+                  <div className="px-3 py-2 bg-white border border-slate-200 rounded-xl text-[11px] text-slate-600 flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      <strong>Mẹo căn nhanh:</strong> Kéo khung vào vùng ô tô trên ảnh, kéo 4 góc trắng để co giãn cho vừa hàng/cột, sau đó bấm <strong>&ldquo;Tự bắt vòng tròn&rdquo;</strong> để máy tự khóa tâm từng ô.
+                    </span>
                   </div>
                 </div>
               </div>
             </div>
 
             {/* Modal Footer */}
-            <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
+            <div className="px-4 sm:px-5 py-3 border-t border-slate-200 bg-slate-50 flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center justify-between gap-2">
+              <div className="grid grid-cols-2 sm:flex items-center gap-2">
                 <button
+                  type="button"
                   onClick={() => {
-                    if (learnedData) {
+                    if (canonicalImageUrl) {
                       copyTemplateToClipboard({
                         id: 'export',
                         name: learnTmplName,
@@ -1626,20 +1853,22 @@ export const TemplatesTab: React.FC<TemplatesTabProps> = ({
                         hasPart4: hasP4,
                         p4Count: hasP4 ? learnP4Count : 0,
                         p4ScoreEach: learnP4Score,
+                        p4Mode: learnP4Mode,
                         description: '',
                         isPreset: false,
-                        templateImageDataUrl: learnedData.canonicalDataUrl
+                        templateImageDataUrl: canonicalImageUrl
                       });
                     }
                   }}
-                  className="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold rounded-xl border border-indigo-200 transition flex items-center gap-1.5"
+                  className="min-h-[42px] sm:min-h-[36px] px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold rounded-xl border border-indigo-200 transition flex items-center justify-center gap-1.5"
                 >
-                  <Copy className="w-3.5 h-3.5" />
-                  <span>Sao Chép (Ctrl+V) vào Word</span>
+                  <Copy className="w-3.5 h-3.5 shrink-0" />
+                  <span>Sao Chép (Ctrl+V)</span>
                 </button>
                 <button
+                  type="button"
                   onClick={() => {
-                    if (learnedData) {
+                    if (canonicalImageUrl) {
                       downloadTemplateImage({
                         id: 'export',
                         name: learnTmplName,
@@ -1657,32 +1886,35 @@ export const TemplatesTab: React.FC<TemplatesTabProps> = ({
                         hasPart4: hasP4,
                         p4Count: hasP4 ? learnP4Count : 0,
                         p4ScoreEach: learnP4Score,
+                        p4Mode: learnP4Mode,
                         description: '',
                         isPreset: false,
-                        templateImageDataUrl: learnedData.canonicalDataUrl
+                        templateImageDataUrl: canonicalImageUrl
                       });
                     }
                   }}
-                  className="px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-xs font-bold rounded-xl border border-emerald-200 transition flex items-center gap-1.5"
+                  className="min-h-[42px] sm:min-h-[36px] px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-xs font-bold rounded-xl border border-emerald-200 transition flex items-center justify-center gap-1.5"
                 >
-                  <Download className="w-3.5 h-3.5" />
+                  <Download className="w-3.5 h-3.5 shrink-0" />
                   <span>Tải Ảnh PNG</span>
                 </button>
               </div>
 
               <div className="flex items-center gap-2">
                 <button
+                  type="button"
                   onClick={() => setIsLearnModalOpen(false)}
-                  className="px-3.5 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 text-xs font-semibold rounded-xl"
+                  className="min-h-[42px] sm:min-h-[36px] px-3.5 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 text-xs font-semibold rounded-xl"
                 >
                   Đóng
                 </button>
                 <button
+                  type="button"
                   onClick={handleSaveLearnedTemplate}
-                  className="px-4 py-2 bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-700 hover:to-indigo-700 text-white text-xs font-bold rounded-xl shadow-md transition flex items-center gap-1.5"
+                  className="flex-1 sm:flex-none min-h-[42px] sm:min-h-[36px] px-4 py-2 bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-700 hover:to-indigo-700 text-white text-xs font-bold rounded-xl shadow-md transition flex items-center justify-center gap-1.5"
                 >
-                  <Check className="w-4 h-4 text-emerald-300" />
-                  <span>Nhận Diện Mẫu Học & Lưu Vào Thư Viện</span>
+                  <Check className="w-4 h-4 text-emerald-300 shrink-0" />
+                  <span>{editingTemplateId ? 'Lưu Tọa Độ Đã Chỉnh' : 'Lưu Mẫu & Tọa Độ Chấm'}</span>
                 </button>
               </div>
             </div>

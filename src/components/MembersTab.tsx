@@ -451,13 +451,13 @@ export const MembersTab: React.FC<MembersTabProps> = ({
             value={searchTerm}
             onChange={e => setSearchTerm(e.target.value)}
             placeholder={isVi ? 'Tìm kiếm theo tên, Gmail, ghi chú...' : 'Search members...'}
-            className="w-full pl-9 pr-8 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            className="w-full min-h-[42px] sm:min-h-[36px] pl-9 pr-10 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500"
           />
           {searchTerm && (
             <button
               type="button"
               onClick={() => setSearchTerm('')}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 text-xs font-bold px-1"
+              className="absolute right-1.5 top-1/2 -translate-y-1/2 min-w-[36px] min-h-[36px] flex items-center justify-center text-slate-400 hover:text-slate-700 text-xs font-bold rounded-lg"
               title="Xóa từ khóa tìm kiếm"
             >
               ✕
@@ -470,7 +470,7 @@ export const MembersTab: React.FC<MembersTabProps> = ({
           <select
             value={roleFilter}
             onChange={e => setRoleFilter(e.target.value as any)}
-            className="bg-slate-50 border border-slate-300 text-slate-800 text-xs font-semibold rounded-xl px-2.5 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500 min-w-0 truncate"
+            className="min-h-[42px] sm:min-h-[36px] bg-slate-50 border border-slate-300 text-slate-800 text-xs font-semibold rounded-xl px-2.5 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500 min-w-0 truncate"
           >
             <option value="all">Tất cả vai trò</option>
             <option value="admin">Quản trị viên</option>
@@ -481,7 +481,7 @@ export const MembersTab: React.FC<MembersTabProps> = ({
           <select
             value={statusFilter}
             onChange={e => setStatusFilter(e.target.value as any)}
-            className="bg-slate-50 border border-slate-300 text-slate-800 text-xs font-semibold rounded-xl px-2.5 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500 min-w-0 truncate"
+            className="min-h-[42px] sm:min-h-[36px] bg-slate-50 border border-slate-300 text-slate-800 text-xs font-semibold rounded-xl px-2.5 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500 min-w-0 truncate"
           >
             <option value="all">Tất cả trạng thái</option>
             <option value="active">Đang hoạt động</option>
@@ -601,13 +601,13 @@ export const MembersTab: React.FC<MembersTabProps> = ({
                   </div>
 
                   {isAdmin && (canManageMember(member) || (isRootAdminCurrentUser && isRoot)) && (
-                    <div className="flex flex-wrap items-center justify-end gap-1.5 pt-0.5">
+                    <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center justify-end gap-2 pt-1">
                       {(canManageMember(member) || isRootAdminCurrentUser) && (
                         <button
                           onClick={() => handleOpenExtendModal(member)}
-                          className="px-2.5 py-1.5 min-h-[36px] bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-[11px] font-bold transition flex items-center gap-1 shadow-xs"
+                          className="px-2.5 py-2 min-h-[42px] bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 shadow-xs"
                         >
-                          <CalendarPlus className="w-3.5 h-3.5" />
+                          <CalendarPlus className="w-3.5 h-3.5 shrink-0" />
                           <span>Gia hạn</span>
                         </button>
                       )}
@@ -615,43 +615,43 @@ export const MembersTab: React.FC<MembersTabProps> = ({
                       {!isRoot && isRootAdminCurrentUser && (
                         <button
                           onClick={() => handleToggleRole(member)}
-                          className="px-2.5 py-1.5 min-h-[36px] bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-[11px] font-semibold border border-slate-200 transition flex items-center gap-1"
+                          className="px-2.5 py-2 min-h-[42px] bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold border border-slate-200 transition flex items-center justify-center gap-1.5"
                         >
                           {member.role === 'admin' ? (
-                            <ShieldAlert className="w-3.5 h-3.5 text-amber-600" />
+                            <ShieldAlert className="w-3.5 h-3.5 text-amber-600 shrink-0" />
                           ) : (
-                            <ShieldCheck className="w-3.5 h-3.5 text-indigo-600" />
+                            <ShieldCheck className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
                           )}
                           <span>{member.role === 'admin' ? 'Hạ quyền' : 'Cấp Admin'}</span>
                         </button>
                       )}
 
                       {canManageMember(member) && (
-                        <>
+                        <div className="col-span-2 sm:col-span-1 flex items-center gap-2">
                           <button
                             onClick={() => handleToggleLock(member)}
-                            className={`px-2.5 py-1.5 min-h-[36px] rounded-lg text-[11px] font-semibold border transition flex items-center gap-1 ${
+                            className={`flex-1 px-2.5 py-2 min-h-[42px] rounded-xl text-xs font-semibold border transition flex items-center justify-center gap-1.5 ${
                               isLocked
                                 ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
                                 : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200'
                             }`}
                           >
                             {isLocked ? (
-                              <Unlock className="w-3.5 h-3.5 text-emerald-600" />
+                              <Unlock className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                             ) : (
-                              <Lock className="w-3.5 h-3.5 text-slate-500" />
+                              <Lock className="w-3.5 h-3.5 text-slate-500 shrink-0" />
                             )}
                             <span>{isLocked ? 'Mở khóa' : 'Khóa'}</span>
                           </button>
 
                           <button
                             onClick={() => handleDelete(member)}
-                            className="p-2 min-h-[36px] min-w-[36px] bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 rounded-lg transition flex items-center justify-center"
+                            className="p-2 min-h-[42px] min-w-[42px] bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 rounded-xl transition flex items-center justify-center shrink-0"
                             title="Xóa khỏi danh sách"
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
+                            <Trash2 className="w-4 h-4" />
                           </button>
-                        </>
+                        </div>
                       )}
                     </div>
                   )}
@@ -913,7 +913,7 @@ export const MembersTab: React.FC<MembersTabProps> = ({
               </div>
               <button
                 onClick={() => setIsAddModalOpen(false)}
-                className="text-slate-400 hover:text-slate-600 text-sm p-1"
+                className="w-10 h-10 sm:w-8 sm:h-8 flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-600 hover:bg-slate-100 text-sm shrink-0"
               >
                 ✕
               </button>
@@ -1026,14 +1026,14 @@ export const MembersTab: React.FC<MembersTabProps> = ({
                 <button
                   type="button"
                   onClick={() => setIsAddModalOpen(false)}
-                  className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold transition"
+                  className="min-h-[42px] sm:min-h-[36px] px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold transition"
                 >
                   Hủy Bỏ
                 </button>
                 <button
                   type="submit"
                   disabled={isSaving}
-                  className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold transition shadow-sm flex items-center gap-1.5"
+                  className="flex-1 sm:flex-none min-h-[42px] sm:min-h-[36px] px-4 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold transition shadow-sm flex items-center justify-center gap-1.5"
                 >
                   {isSaving ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <UserPlus className="w-3.5 h-3.5" />}
                   <span>{isSaving ? 'Đang lưu...' : 'Lưu Giáo Viên'}</span>
@@ -1047,19 +1047,19 @@ export const MembersTab: React.FC<MembersTabProps> = ({
       {/* MODAL: Gia Hạn Sử Dụng */}
       {extendingMember && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
-          <div className="bg-white border border-slate-200 rounded-2xl max-w-md w-full max-h-[92vh] overflow-y-auto p-5 shadow-2xl">
+          <div className="bg-white border border-slate-200 rounded-2xl max-w-md w-full max-h-[92dvh] overflow-y-auto p-4 sm:p-5 shadow-2xl">
             <div className="flex items-center justify-between pb-3 border-b border-slate-200">
-              <div className="flex items-center gap-2">
-                <div className="p-1.5 bg-emerald-100 text-emerald-600 rounded-lg">
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="p-1.5 bg-emerald-100 text-emerald-600 rounded-lg shrink-0">
                   <CalendarPlus className="w-4 h-4" />
                 </div>
-                <h3 className="font-bold text-slate-800 text-sm sm:text-base">
+                <h3 className="font-bold text-slate-800 text-sm sm:text-base truncate">
                   Gia Hạn Thời Gian Sử Dụng
                 </h3>
               </div>
               <button
                 onClick={() => setExtendingMember(null)}
-                className="text-slate-400 hover:text-slate-600 text-sm p-1"
+                className="w-10 h-10 sm:w-8 sm:h-8 flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-600 hover:bg-slate-100 text-sm shrink-0"
               >
                 ✕
               </button>
@@ -1080,32 +1080,32 @@ export const MembersTab: React.FC<MembersTabProps> = ({
                 <label className="block text-xs font-bold text-slate-700 mb-1.5">
                   Tăng nhanh thời hạn:
                 </label>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-1.5">
                   <button
                     type="button"
                     onClick={() => handleQuickAddDays(365)}
-                    className="py-1.5 px-2 bg-indigo-50 hover:bg-indigo-600 border border-indigo-200 hover:border-indigo-600 text-indigo-700 hover:text-white rounded-lg text-[11px] font-bold transition"
+                    className="min-h-[40px] sm:min-h-0 py-1.5 px-2 bg-indigo-50 hover:bg-indigo-600 border border-indigo-200 hover:border-indigo-600 text-indigo-700 hover:text-white rounded-xl sm:rounded-lg text-xs sm:text-[11px] font-bold transition"
                   >
                     + 1 Năm
                   </button>
                   <button
                     type="button"
                     onClick={() => handleQuickAddDays(180)}
-                    className="py-1.5 px-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-[11px] font-bold transition"
+                    className="min-h-[40px] sm:min-h-0 py-1.5 px-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl sm:rounded-lg text-xs sm:text-[11px] font-bold transition"
                   >
                     + 6 Tháng
                   </button>
                   <button
                     type="button"
                     onClick={() => handleQuickAddDays(90)}
-                    className="py-1.5 px-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-[11px] font-bold transition"
+                    className="min-h-[40px] sm:min-h-0 py-1.5 px-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl sm:rounded-lg text-xs sm:text-[11px] font-bold transition"
                   >
                     + 3 Tháng
                   </button>
                   <button
                     type="button"
                     onClick={() => handleQuickAddDays(30)}
-                    className="py-1.5 px-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-[11px] font-bold transition"
+                    className="min-h-[40px] sm:min-h-0 py-1.5 px-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl sm:rounded-lg text-xs sm:text-[11px] font-bold transition"
                   >
                     + 30 Ngày
                   </button>
@@ -1121,7 +1121,7 @@ export const MembersTab: React.FC<MembersTabProps> = ({
                   type="date"
                   value={extendEndDate}
                   onChange={e => setExtendEndDate(e.target.value)}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
+                  className="w-full min-h-[42px] sm:min-h-[38px] px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
                 />
               </div>
 
@@ -1136,7 +1136,7 @@ export const MembersTab: React.FC<MembersTabProps> = ({
                 <button
                   type="button"
                   onClick={() => setExtendingMember(null)}
-                  className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold transition"
+                  className="min-h-[42px] sm:min-h-[36px] px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold transition"
                 >
                   Đóng
                 </button>
@@ -1144,7 +1144,7 @@ export const MembersTab: React.FC<MembersTabProps> = ({
                   type="button"
                   disabled={isSaving || !extendEndDate}
                   onClick={handleApplyExtension}
-                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold transition shadow-sm flex items-center gap-1.5"
+                  className="flex-1 sm:flex-none min-h-[42px] sm:min-h-[36px] px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold transition shadow-sm flex items-center justify-center gap-1.5"
                 >
                   {isSaving ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle className="w-3.5 h-3.5" />}
                   <span>{isSaving ? 'Đang cập nhật...' : 'Xác Nhận Gia Hạn'}</span>

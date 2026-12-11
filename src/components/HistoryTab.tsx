@@ -205,12 +205,12 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
         />
 
         {/* Action Toolbar: Clear hierarchy — 1 Primary CTA (Xuất Excel) + High-Contrast Secondary Actions */}
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex items-stretch rounded-xl overflow-hidden border border-emerald-700 shadow-sm shrink-0 min-h-[40px]">
+        <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
+          <div className="col-span-2 sm:col-span-1 inline-flex items-stretch rounded-xl overflow-hidden border border-emerald-700 shadow-sm shrink-0 min-h-[42px] sm:min-h-[40px]">
             <select
               value={lmsFormat}
               onChange={e => setLmsFormat(e.target.value)}
-              className="bg-emerald-50 text-emerald-950 text-xs font-bold px-2.5 py-2 border-r border-emerald-200 focus:outline-none"
+              className="bg-emerald-50 text-emerald-950 text-xs font-bold px-2.5 py-2 border-r border-emerald-200 focus:outline-none min-h-[42px] sm:min-h-[40px]"
               title="Chọn mẫu file Excel / LMS"
             >
               {LMS_FORMATS.map(f => (
@@ -229,7 +229,7 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
             </select>
             <button
               onClick={() => onExportCsv(lmsFormat)}
-              className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition flex items-center gap-1.5 whitespace-nowrap"
+              className="flex-1 sm:flex-none px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition flex items-center justify-center gap-1.5 whitespace-nowrap min-h-[42px] sm:min-h-[40px]"
             >
               <FileSpreadsheet className="w-4 h-4" />
               <span>{isVi ? 'Xuất Excel' : 'Export CSV'}</span>
@@ -238,40 +238,40 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
 
           <button
             onClick={onDownloadZip}
-            className="px-3.5 py-2 min-h-[40px] bg-amber-100 hover:bg-amber-200 text-amber-950 border border-amber-300 text-xs font-bold rounded-xl shadow-2xs transition flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            className="px-3.5 py-2 min-h-[42px] sm:min-h-[40px] bg-amber-100 hover:bg-amber-200 text-amber-950 border border-amber-300 text-xs font-bold rounded-xl shadow-2xs transition flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
             title="Tải 1 file ZIP chứa toàn bộ ảnh bài làm, dữ liệu phúc khảo và file Excel"
           >
-            <Package className="w-4 h-4 text-amber-800" />
-            <span>{isVi ? 'Tải File ZIP' : 'Export ZIP'}</span>
+            <Package className="w-4 h-4 text-amber-800 shrink-0" />
+            <span className="truncate">{isVi ? 'Tải File ZIP' : 'Export ZIP'}</span>
           </button>
 
           <button
             onClick={() => archiveInputRef.current?.click()}
             disabled={isImporting}
-            className="px-3.5 py-2 min-h-[40px] bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-800 border border-slate-300 text-xs font-bold rounded-xl shadow-2xs transition flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            className="px-3.5 py-2 min-h-[42px] sm:min-h-[40px] bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-800 border border-slate-300 text-xs font-bold rounded-xl shadow-2xs transition flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
             title="Tải lên tệp .ZIP hoặc .JSON kết quả đã lưu để xem lại và phúc khảo"
           >
-            <Upload className="w-4 h-4 text-violet-600" />
-            <span>{isImporting ? 'Đang nạp...' : (isVi ? 'Nhập .ZIP / .JSON' : 'Import ZIP / JSON')}</span>
+            <Upload className="w-4 h-4 text-violet-600 shrink-0" />
+            <span className="truncate">{isImporting ? 'Đang nạp...' : (isVi ? 'Nhập .ZIP / .JSON' : 'Import ZIP / JSON')}</span>
           </button>
 
           <button
             onClick={onExportToDrive}
-            className="px-3.5 py-2 min-h-[40px] bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 text-xs font-bold rounded-xl shadow-2xs transition flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            className="px-3.5 py-2 min-h-[42px] sm:min-h-[40px] bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 text-xs font-bold rounded-xl shadow-2xs transition flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
             title="Đồng bộ toàn bộ bảng điểm và phiếu kết quả lên Google Drive của giáo viên"
           >
-            <HardDrive className="w-4 h-4 text-indigo-600" />
-            <span>{isVi ? 'Lưu Google Drive' : 'Sync Drive'}</span>
+            <HardDrive className="w-4 h-4 text-indigo-600 shrink-0" />
+            <span className="truncate">{isVi ? 'Lưu Google Drive' : 'Sync Drive'}</span>
           </button>
 
           <button
             type="button"
             onClick={onOpenArchiveModal}
-            className="px-3.5 py-2 min-h-[40px] bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 text-xs font-bold rounded-xl shadow-2xs transition flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            className="px-3.5 py-2 min-h-[42px] sm:min-h-[40px] bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 text-xs font-bold rounded-xl shadow-2xs transition flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
             title="Lưu trữ ẩn đợt cũ, sao lưu ZIP riêng từng đợt, dọn ảnh hoặc xóa riêng từng đợt đã xong"
           >
-            <FolderArchive className="w-4 h-4 text-amber-700" />
-            <span>{isVi ? 'Lưu trữ & Dọn đợt cũ' : 'Archive & Cleanup'}</span>
+            <FolderArchive className="w-4 h-4 text-amber-700 shrink-0" />
+            <span className="truncate">{isVi ? 'Lưu trữ & Dọn đợt' : 'Archive & Cleanup'}</span>
           </button>
 
           {records.length > 0 && (
@@ -289,7 +289,7 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
                   onClearHistory();
                 }
               }}
-              className="px-3 py-2 min-h-[40px] bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-300 text-xs font-bold rounded-xl transition flex items-center gap-1 whitespace-nowrap shrink-0"
+              className="col-span-2 sm:col-span-1 px-3 py-2 min-h-[42px] sm:min-h-[40px] bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-300 text-xs font-bold rounded-xl transition flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
             >
               <Trash2 className="w-3.5 h-3.5" />
               <span>{isVi ? 'Xóa Sổ' : 'Clear'}</span>
@@ -351,14 +351,14 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
       {/* FILTER & SEARCH BAR */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pt-2">
         <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-center gap-2 w-full lg:w-auto">
-          <div className="flex items-center space-x-1.5 min-w-0">
+          <div className="flex items-center gap-2 min-w-0">
             <Calendar className="w-4 h-4 text-slate-500 flex-shrink-0" />
             <span className="text-xs text-slate-600 font-semibold whitespace-nowrap">{isVi ? 'Năm học:' : 'Year:'}</span>
             <select
               value={filterAcademicYear}
               onChange={e => onAcademicYearFilterChange(e.target.value)}
               disabled={sessions.length === 0}
-              className="flex-1 sm:flex-none text-xs font-bold px-2.5 py-1.5 rounded-lg border border-slate-300 bg-slate-50 text-slate-800 focus:outline-none focus:ring-1 focus:ring-indigo-500 min-w-0 max-w-full truncate disabled:opacity-60"
+              className="flex-1 sm:flex-none min-h-[42px] sm:min-h-[36px] text-xs font-bold px-2.5 py-1.5 rounded-lg border border-slate-300 bg-slate-50 text-slate-800 focus:outline-none focus:ring-1 focus:ring-indigo-500 min-w-0 max-w-full truncate disabled:opacity-60"
             >
               <option value="ALL">
                 {sessions.length === 0 ? (isVi ? '-- Trống --' : '-- Empty --') : (isVi ? 'Tất cả năm học' : 'All Years')}
@@ -371,14 +371,14 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
             </select>
           </div>
 
-          <div className="flex items-center space-x-2 min-w-0">
+          <div className="flex items-center gap-2 min-w-0">
             <Filter className="w-4 h-4 text-slate-500 flex-shrink-0" />
             <span className="text-xs text-slate-600 font-semibold whitespace-nowrap">{isVi ? 'Đợt chấm:' : 'Session:'}</span>
             <select
               value={filterSessionId}
               onChange={e => onFilterChange(e.target.value)}
               disabled={sessionsForYear.length === 0}
-              className="flex-1 sm:flex-none sm:max-w-[260px] text-xs font-bold px-2.5 py-1.5 rounded-lg border border-slate-300 bg-slate-50 text-slate-800 focus:outline-none focus:ring-1 focus:ring-indigo-500 min-w-0 max-w-full truncate disabled:opacity-60"
+              className="flex-1 sm:flex-none sm:max-w-[260px] min-h-[42px] sm:min-h-[36px] text-xs font-bold px-2.5 py-1.5 rounded-lg border border-slate-300 bg-slate-50 text-slate-800 focus:outline-none focus:ring-1 focus:ring-indigo-500 min-w-0 max-w-full truncate disabled:opacity-60"
             >
               <option value="ALL">
                 {sessionsForYear.length === 0 ? (isVi ? '-- Trống --' : '-- Empty --') : (isVi ? 'Tất Cả Các Đợt' : 'All Sessions')}
@@ -391,13 +391,13 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
             </select>
           </div>
 
-          <div className="flex items-center space-x-1.5 min-w-0">
+          <div className="flex items-center gap-2 min-w-0">
             <span className="text-xs text-slate-600 font-semibold whitespace-nowrap">{isVi ? 'Lớp:' : 'Class:'}</span>
             <select
               value={filterClassName}
               onChange={e => onClassFilterChange(e.target.value)}
               disabled={availableClasses.length === 0}
-              className="flex-1 sm:flex-none text-xs font-bold px-2.5 py-1.5 rounded-lg border border-slate-300 bg-slate-50 text-indigo-800 focus:outline-none focus:ring-1 focus:ring-indigo-500 min-w-0 max-w-full truncate disabled:opacity-60"
+              className="flex-1 sm:flex-none min-h-[42px] sm:min-h-[36px] text-xs font-bold px-2.5 py-1.5 rounded-lg border border-slate-300 bg-slate-50 text-indigo-800 focus:outline-none focus:ring-1 focus:ring-indigo-500 min-w-0 max-w-full truncate disabled:opacity-60"
             >
               <option value="ALL">
                 {sessions.length === 0
@@ -418,7 +418,7 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
             <button
               type="button"
               onClick={() => setOnlyErrors(prev => !prev)}
-              className={`px-2.5 py-1.5 rounded-lg border text-xs font-extrabold inline-flex items-center gap-1.5 transition ${
+              className={`min-h-[42px] sm:min-h-[36px] px-3 py-1.5 rounded-lg border text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition ${
                 effectiveOnlyErrors
                   ? 'bg-rose-600 text-white border-rose-700 shadow-xs'
                   : 'bg-rose-50 hover:bg-rose-100 text-rose-800 border-rose-300'
@@ -434,19 +434,19 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
         </div>
 
         <div className="relative w-full lg:w-64">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="text"
             value={searchTerm}
             onChange={e => setSearchTerm(e.target.value)}
             placeholder={isVi ? 'Tìm tên HS, SBD, mã đề, lớp...' : 'Search student, SBD, code, class...'}
-            className="w-full bg-slate-50 border border-slate-300 text-xs font-semibold pl-9 pr-8 py-1.5 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            className="w-full min-h-[42px] sm:min-h-[36px] bg-slate-50 border border-slate-300 text-xs font-semibold pl-9 pr-10 py-1.5 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
           />
           {searchTerm && (
             <button
               type="button"
               onClick={() => setSearchTerm('')}
-              className="absolute right-2 top-1.5 px-1 text-slate-400 hover:text-slate-700 text-xs font-bold"
+              className="absolute right-1.5 top-1/2 -translate-y-1/2 min-w-[36px] min-h-[36px] flex items-center justify-center text-slate-400 hover:text-slate-700 text-xs font-bold rounded-lg"
               title="Xóa từ khóa tìm kiếm"
             >
               ✕
@@ -520,48 +520,50 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
               </span>
             </div>
 
-            <div className="pt-2 border-t border-slate-200/80 flex flex-wrap items-center gap-2">
+            <div className="pt-2 border-t border-slate-200/80 grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
               {onRetakeRecord && (
                 <button
                   onClick={() => onRetakeRecord(rec)}
-                  className={`flex-1 min-h-[42px] py-2 px-2.5 text-xs rounded-xl font-bold transition inline-flex items-center justify-center gap-1.5 ${
+                  className={`min-h-[42px] py-2 px-2.5 text-xs rounded-xl font-bold transition inline-flex items-center justify-center gap-1.5 ${
                     isErrorRecord
                       ? 'bg-rose-600 hover:bg-rose-700 text-white shadow-xs'
                       : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-300'
                   }`}
                 >
-                  <Camera className="w-4 h-4" />
+                  <Camera className="w-4 h-4 shrink-0" />
                   <span>Chụp lại</span>
                 </button>
               )}
               <button
                 onClick={() => onRegradeRecord(rec, filteredRecordIds)}
-                className="flex-1 min-h-[42px] py-2 px-2.5 text-xs bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 rounded-xl font-bold transition inline-flex items-center justify-center gap-1.5"
+                className="min-h-[42px] py-2 px-2.5 text-xs bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 rounded-xl font-bold transition inline-flex items-center justify-center gap-1.5"
               >
-                <Edit3 className="w-4 h-4" />
+                <Edit3 className="w-4 h-4 shrink-0" />
                 <span>Phúc khảo</span>
               </button>
               <button
                 onClick={() => onViewScorecard(rec)}
-                className="flex-1 min-h-[42px] py-2 px-2.5 text-xs bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 rounded-xl font-bold transition inline-flex items-center justify-center gap-1.5"
+                className="min-h-[42px] py-2 px-2.5 text-xs bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 rounded-xl font-bold transition inline-flex items-center justify-center gap-1.5"
               >
-                <FileText className="w-4 h-4" />
+                <FileText className="w-4 h-4 shrink-0" />
                 <span>Phiếu Điểm</span>
               </button>
-              <button
-                onClick={() => onViewRecord(rec, filteredRecordIds)}
-                className="min-h-[42px] py-2 px-3 text-xs bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 rounded-xl font-semibold transition inline-flex items-center justify-center gap-1.5"
-              >
-                <Eye className="w-4 h-4" />
-                <span>Ảnh</span>
-              </button>
-              <button
-                onClick={() => onDeleteRecord(rec.id)}
-                className="min-h-[42px] min-w-[42px] p-2 bg-white hover:bg-rose-50 text-slate-500 hover:text-rose-600 border border-slate-300 rounded-xl transition inline-flex items-center justify-center"
-                title="Xóa bài này"
-              >
-                <Trash2 className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => onViewRecord(rec, filteredRecordIds)}
+                  className="flex-1 min-h-[42px] py-2 px-3 text-xs bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 rounded-xl font-semibold transition inline-flex items-center justify-center gap-1.5"
+                >
+                  <Eye className="w-4 h-4 shrink-0" />
+                  <span>Ảnh</span>
+                </button>
+                <button
+                  onClick={() => onDeleteRecord(rec.id)}
+                  className="min-h-[42px] min-w-[42px] p-2 bg-white hover:bg-rose-50 text-slate-500 hover:text-rose-600 border border-slate-300 rounded-xl transition inline-flex items-center justify-center shrink-0"
+                  title="Xóa bài này"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              </div>
             </div>
           </div>
           );

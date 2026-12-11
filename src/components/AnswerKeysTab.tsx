@@ -505,22 +505,22 @@ export const AnswerKeysTab: React.FC<AnswerKeysTabProps> = ({
           </p>
         </div>
 
-        <div className="flex items-center gap-2 flex-wrap">
+        <div className="grid grid-cols-2 sm:flex items-center gap-2 sm:flex-wrap w-full sm:w-auto">
           <button
             onClick={() => setIsAiModalOpen(true)}
-            className="px-3 py-1.5 bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-700 hover:to-indigo-700 text-white rounded-lg text-xs font-bold transition flex items-center gap-1 shadow-sm"
+            className="min-h-[42px] sm:min-h-[36px] px-3 py-1.5 bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-700 hover:to-indigo-700 text-white rounded-xl sm:rounded-lg text-xs font-bold transition flex items-center justify-center gap-1.5 shadow-sm"
           >
-            <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+            <Sparkles className="w-3.5 h-3.5 text-amber-300 shrink-0" />
             <span>{isVi ? 'Nhận Diện AI' : 'AI Key Parse'}</span>
           </button>
 
           <button
             type="button"
             onClick={handleResetSessionToDefaults}
-            className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded-lg text-xs font-semibold transition flex items-center gap-1"
+            className="min-h-[42px] sm:min-h-[36px] px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded-xl sm:rounded-lg text-xs font-semibold transition flex items-center justify-center gap-1.5"
             title="Đặt lại toàn bộ đáp án của đợt & mẫu này về 3 mã mặc định A / Đ"
           >
-            <RotateCcw className="w-3.5 h-3.5" />
+            <RotateCcw className="w-3.5 h-3.5 shrink-0" />
             <span>{isVi ? 'Đặt về 3 mã A/Đ' : 'Reset 3 Codes A/Đ'}</span>
           </button>
         </div>
@@ -539,7 +539,7 @@ export const AnswerKeysTab: React.FC<AnswerKeysTabProps> = ({
             {isConfigured ? '✓' : '⚠️'}
           </div>
           <div>
-            <div className="font-bold text-xs sm:text-sm flex items-center gap-1.5">
+            <div className="font-bold text-xs sm:text-sm flex flex-wrap items-center gap-1.5">
               <span>{isConfigured ? 'Đáp án đã cài đặt hoàn tất' : 'Chưa xác nhận cài đặt đáp án chuẩn'}</span>
               <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
                 isConfigured ? 'bg-emerald-200 text-emerald-900' : 'bg-amber-200 text-amber-900'
@@ -555,7 +555,7 @@ export const AnswerKeysTab: React.FC<AnswerKeysTabProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-2 self-end sm:self-center">
+        <div className="flex items-center gap-2 w-full sm:w-auto sm:self-center">
           <button
             type="button"
             onClick={() => {
@@ -568,10 +568,10 @@ export const AnswerKeysTab: React.FC<AnswerKeysTabProps> = ({
               );
               onOpenScannerTab?.();
             }}
-            className={`px-4 py-2 text-xs font-bold rounded-xl shadow-xs transition flex items-center gap-1.5 whitespace-nowrap ${
+            className={`w-full sm:w-auto min-h-[42px] sm:min-h-[36px] px-4 py-2 text-xs font-bold rounded-xl shadow-xs transition flex items-center justify-center gap-1.5 text-center ${
               isConfigured
                 ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                : 'bg-indigo-600 hover:bg-indigo-700 text-white animate-pulse'
+                : 'bg-indigo-600 hover:bg-indigo-700 text-white'
             }`}
           >
             <span>{isConfigured ? 'Chuyển Sang Nhập Lớp & Chấm Bài ➔' : '✓ Hoàn Tất Cài Đặt — Chuyển Sang Nhập Lớp ➔'}</span>
@@ -621,7 +621,7 @@ export const AnswerKeysTab: React.FC<AnswerKeysTabProps> = ({
             <select
               value={selectedSession.id}
               onChange={e => onSelectSession(e.target.value)}
-              className="w-full text-xs font-bold px-3 py-2 rounded-xl border border-indigo-300 bg-white text-indigo-950 focus:outline-none focus:ring-2 focus:ring-indigo-500 shadow-xs truncate"
+              className="w-full min-h-[42px] sm:min-h-[38px] text-xs font-bold px-3 py-2 rounded-xl border border-indigo-300 bg-white text-indigo-950 focus:outline-none focus:ring-2 focus:ring-indigo-500 shadow-xs truncate"
             >
               {filteredSessions.map(s => {
                 const tmplConfigured =
@@ -694,7 +694,7 @@ export const AnswerKeysTab: React.FC<AnswerKeysTabProps> = ({
                   setCopySourceSessionId(val);
                   if (val) handleCopyFromSession(val);
                 }}
-                className="w-full text-xs font-semibold px-2.5 py-2 rounded-xl border border-slate-300 bg-white text-slate-700"
+                className="w-full min-h-[42px] sm:min-h-[38px] text-xs font-semibold px-2.5 py-2 rounded-xl border border-slate-300 bg-white text-slate-700"
               >
                 <option value="">-- Chọn đợt để chép --</option>
                 {otherSessions.map(s => (
@@ -844,10 +844,10 @@ export const AnswerKeysTab: React.FC<AnswerKeysTabProps> = ({
         )}
 
         {/* Exam Codes Pills + Add / Rename / Delete Controls */}
-        <div className="pt-2 border-t border-slate-200/80 space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[11px] font-bold text-slate-700 mr-1">
+        <div className="pt-2 border-t border-slate-200/80 space-y-2.5">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-2 sm:gap-1.5">
+              <span className="text-[11px] font-bold text-slate-700 mr-1 w-full sm:w-auto">
                 3. Mã đề của đợt ({examCodes.length} mã):
               </span>
               {examCodes.map(code => {
@@ -866,7 +866,7 @@ export const AnswerKeysTab: React.FC<AnswerKeysTabProps> = ({
                         ? `Mã ${code}: đã tự động lưu (${codeEdited}/${totalQuestionUnits} câu khác A/Đ)`
                         : `Mã ${code}: đang ở mặc định A / Đ`
                     }
-                    className={`px-2.5 py-1.5 rounded-lg text-xs font-extrabold border transition inline-flex items-center gap-1.5 ${
+                    className={`min-h-[40px] sm:min-h-[32px] px-3 sm:px-2.5 py-1.5 rounded-xl sm:rounded-lg text-xs font-extrabold border transition inline-flex items-center gap-1.5 ${
                       isActive
                         ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
                         : 'bg-white hover:bg-indigo-50 text-slate-700 border-slate-300'
@@ -890,9 +890,9 @@ export const AnswerKeysTab: React.FC<AnswerKeysTabProps> = ({
             </div>
 
             {/* Edit / Delete Selected Code + Add New Code */}
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-2 sm:gap-1.5">
               {isRenamingCode ? (
-                <div className="flex items-center gap-1 bg-white p-1 rounded-lg border border-indigo-300 shadow-xs">
+                <div className="flex flex-wrap items-center gap-1.5 bg-white p-1.5 rounded-xl border border-indigo-300 shadow-xs w-full sm:w-auto">
                   <input
                     type="text"
                     value={renameCodeDraft}
@@ -908,35 +908,35 @@ export const AnswerKeysTab: React.FC<AnswerKeysTabProps> = ({
                     placeholder="Mã mới..."
                     maxLength={6}
                     autoFocus
-                    className="w-20 text-xs font-bold px-2 py-1 rounded border border-slate-300 text-center focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                    className="flex-1 sm:flex-none sm:w-20 min-h-[40px] sm:min-h-[30px] text-xs font-bold px-2 py-1 rounded-lg border border-slate-300 text-center focus:outline-none focus:ring-1 focus:ring-indigo-500"
                   />
                   <button
                     type="button"
                     onClick={handleConfirmRenameCode}
-                    className="px-2 py-1 bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold rounded"
+                    className="min-h-[40px] sm:min-h-[30px] px-3 py-1 bg-indigo-600 hover:bg-indigo-700 text-white text-xs sm:text-[11px] font-bold rounded-lg"
                   >
                     Lưu
                   </button>
                   <button
                     type="button"
                     onClick={() => setIsRenamingCode(false)}
-                    className="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-semibold rounded"
+                    className="min-h-[40px] sm:min-h-[30px] px-3 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs sm:text-[11px] font-semibold rounded-lg"
                   >
                     Hủy
                   </button>
                 </div>
               ) : (
-                <>
+                <div className="grid grid-cols-2 sm:flex items-center gap-2 sm:gap-1.5 w-full sm:w-auto">
                   <button
                     type="button"
                     onClick={() => {
                       setRenameCodeDraft(selectedCode);
                       setIsRenamingCode(true);
                     }}
-                    className="px-2.5 py-1.5 bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200 rounded-lg text-xs font-bold flex items-center gap-1 transition"
+                    className="min-h-[40px] sm:min-h-[32px] px-2.5 py-1.5 bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200 rounded-xl sm:rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition"
                     title={`Đổi số/tên mã đề ${selectedCode}`}
                   >
-                    <Pencil className="w-3 h-3" />
+                    <Pencil className="w-3 h-3 shrink-0" />
                     <span>Sửa mã {selectedCode}</span>
                   </button>
 
@@ -944,20 +944,20 @@ export const AnswerKeysTab: React.FC<AnswerKeysTabProps> = ({
                     type="button"
                     onClick={() => handleDeleteExamCode(selectedCode)}
                     disabled={examCodes.length <= 1}
-                    className="px-2.5 py-1.5 bg-white hover:bg-rose-50 disabled:opacity-40 text-rose-700 border border-rose-200 rounded-lg text-xs font-bold flex items-center gap-1 transition"
+                    className="min-h-[40px] sm:min-h-[32px] px-2.5 py-1.5 bg-white hover:bg-rose-50 disabled:opacity-40 text-rose-700 border border-rose-200 rounded-xl sm:rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition"
                     title={
                       examCodes.length <= 1
                         ? 'Cần giữ lại ít nhất 1 mã đề'
                         : `Xóa mã đề ${selectedCode}`
                     }
                   >
-                    <Trash2 className="w-3 h-3" />
+                    <Trash2 className="w-3 h-3 shrink-0" />
                     <span>Xóa mã {selectedCode}</span>
                   </button>
-                </>
+                </div>
               )}
 
-              <div className="flex items-center gap-1 pl-1 border-l border-slate-300">
+              <div className="flex items-center gap-2 sm:gap-1 pl-0 sm:pl-1.5 border-l-0 sm:border-l border-slate-300 w-full sm:w-auto">
                 <input
                   type="text"
                   value={newCodeInput}
@@ -969,13 +969,13 @@ export const AnswerKeysTab: React.FC<AnswerKeysTabProps> = ({
                     }
                   }}
                   placeholder="Thêm mã..."
-                  className="w-20 bg-white border border-slate-300 text-slate-800 text-xs font-bold px-2 py-1.5 rounded-lg text-center focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                  className="flex-1 sm:flex-none sm:w-20 min-h-[40px] sm:min-h-[32px] bg-white border border-slate-300 text-slate-800 text-xs font-bold px-2 py-1.5 rounded-xl sm:rounded-lg text-center focus:outline-none focus:ring-1 focus:ring-indigo-500"
                   maxLength={6}
                 />
                 <button
                   type="button"
                   onClick={handleAddNewCode}
-                  className="px-2.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold transition flex items-center gap-1"
+                  className="min-h-[40px] sm:min-h-[32px] px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl sm:rounded-lg text-xs font-bold transition flex items-center justify-center gap-1 shrink-0"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>Thêm</span>
@@ -1001,7 +1001,7 @@ export const AnswerKeysTab: React.FC<AnswerKeysTabProps> = ({
             <button
               type="button"
               onClick={() => commitKeys(cloneKeys(), true)}
-              className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg text-xs whitespace-nowrap shadow-xs flex items-center gap-1 self-start sm:self-center"
+              className="w-full sm:w-auto min-h-[40px] sm:min-h-[34px] px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl sm:rounded-lg text-xs whitespace-nowrap shadow-xs flex items-center justify-center gap-1 self-start sm:self-center"
             >
               <Check className="w-3.5 h-3.5" />
               <span>Xác nhận đã cài xong</span>
@@ -1042,10 +1042,10 @@ export const AnswerKeysTab: React.FC<AnswerKeysTabProps> = ({
             return (
               <div
                 key={q}
-                className="p-2 sm:p-2.5 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between text-xs shadow-sm"
+                className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs shadow-sm"
               >
-                <span className="font-bold text-slate-800 min-w-[52px]">Câu {q}:</span>
-                <div className="flex items-center gap-1.5">
+                <span className="font-bold text-slate-800 min-w-[50px]">Câu {q}:</span>
+                <div className="flex items-center gap-2 sm:gap-1.5">
                   {['A', 'B', 'C', 'D'].map(opt => (
                     <button
                       key={opt}
@@ -1165,9 +1165,9 @@ export const AnswerKeysTab: React.FC<AnswerKeysTabProps> = ({
                         const item = gIdx * 4 + subIdx;
                         const currentChoice = currentKey.p3?.[item] || 'A';
                         return (
-                          <div key={item} className="flex items-center justify-between py-0.5">
+                          <div key={item} className="flex flex-wrap items-center justify-between gap-2 py-0.5">
                             <span className="font-semibold text-slate-700 min-w-[42px]">Ý {subIdx}:</span>
-                            <div className="flex items-center gap-1.5">
+                            <div className="flex items-center gap-2 sm:gap-1.5">
                               {['A', 'B', 'C', 'D'].map(opt => (
                                 <button
                                   key={opt}
@@ -1196,10 +1196,10 @@ export const AnswerKeysTab: React.FC<AnswerKeysTabProps> = ({
                   return (
                     <div
                       key={item}
-                      className="p-2.5 bg-amber-50/50 border border-amber-200 rounded-xl flex items-center justify-between text-xs shadow-xs"
+                      className="p-2.5 bg-amber-50/50 border border-amber-200 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs shadow-xs"
                     >
                       <span className="font-bold text-slate-800 min-w-[50px]">Cặp {item}:</span>
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-2 sm:gap-1.5">
                         {['A', 'B', 'C', 'D'].map(opt => (
                           <button
                             key={opt}
@@ -1255,10 +1255,10 @@ export const AnswerKeysTab: React.FC<AnswerKeysTabProps> = ({
                   return (
                     <div
                       key={item}
-                      className="p-2 sm:p-2.5 bg-emerald-50/50 border border-emerald-200 rounded-xl flex items-center justify-between text-xs shadow-xs"
+                      className="p-2.5 bg-emerald-50/50 border border-emerald-200 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs shadow-xs"
                     >
                       <span className="font-bold text-slate-800 min-w-[50px]">Ý {item}:</span>
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-2 sm:gap-1.5">
                         {['A', 'B', 'C', 'D'].map(opt => (
                           <button
                             key={opt}
@@ -1295,7 +1295,7 @@ export const AnswerKeysTab: React.FC<AnswerKeysTabProps> = ({
                         value={currentText}
                         onChange={e => handleUpdateP4(q, e.target.value)}
                         placeholder="Ví dụ: RAM, CPU, 8, Hà Nội..."
-                        className="w-full bg-white border border-slate-300 text-slate-800 font-bold px-2.5 py-1.5 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 text-xs"
+                        className="w-full min-h-[40px] sm:min-h-[36px] bg-white border border-slate-300 text-slate-800 font-bold px-2.5 py-1.5 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 text-xs"
                       />
                     </div>
                   );
@@ -1308,21 +1308,24 @@ export const AnswerKeysTab: React.FC<AnswerKeysTabProps> = ({
 
       {/* AI KEY PARSER MODAL */}
       {isAiModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl shadow-xl max-w-lg w-full overflow-hidden flex flex-col">
-            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
-              <div className="flex items-center gap-2">
-                <Sparkles className="w-5 h-5 text-indigo-600" />
-                <h3 className="text-sm sm:text-base font-bold text-slate-800">
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
+          <div className="bg-white rounded-2xl shadow-xl max-w-lg w-full max-h-[92dvh] overflow-hidden flex flex-col">
+            <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+              <div className="flex items-center gap-2 min-w-0">
+                <Sparkles className="w-5 h-5 text-indigo-600 shrink-0" />
+                <h3 className="text-sm sm:text-base font-bold text-slate-800 truncate">
                   Trích Xuất Đáp Án Bằng Gemini AI
                 </h3>
               </div>
-              <button onClick={() => setIsAiModalOpen(false)} className="text-slate-400 hover:text-slate-600">
+              <button
+                onClick={() => setIsAiModalOpen(false)}
+                className="w-10 h-10 sm:w-8 sm:h-8 flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-600 hover:bg-slate-200/70 shrink-0"
+              >
                 ✕
               </button>
             </div>
 
-            <div className="p-5 space-y-3 text-xs">
+            <div className="p-4 sm:p-5 space-y-3 text-xs overflow-y-auto flex-1">
               <p className="text-slate-600">
                 Dán bảng đáp án thô (ví dụ từ đề thi, file Word, tin nhắn Zalo) vào đây. Gemini sẽ tự động nhận diện từng câu Phần I, II, III và IV theo cấu trúc mẫu phiếu đang chọn.
               </p>
@@ -1340,17 +1343,17 @@ Phần IV (nếu có): 1: RAM, 2: CPU"
               />
             </div>
 
-            <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2">
+            <div className="px-4 sm:px-5 py-3 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-end gap-2">
               <button
                 onClick={() => setIsAiModalOpen(false)}
-                className="px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 text-xs font-medium rounded-xl"
+                className="min-h-[42px] sm:min-h-[36px] px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 text-xs font-medium rounded-xl"
               >
                 Hủy
               </button>
               <button
                 onClick={handleRunAiKeyParser}
                 disabled={isAiParsing || !aiRawText.trim()}
-                className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold rounded-xl shadow-sm transition flex items-center gap-1.5"
+                className="flex-1 sm:flex-none min-h-[42px] sm:min-h-[36px] px-4 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold rounded-xl shadow-sm transition flex items-center justify-center gap-1.5"
               >
                 <Sparkles className="w-4 h-4" />
                 <span>{isAiParsing ? 'Đang trích xuất...' : 'Trích Xuất Đáp Án'}</span>
