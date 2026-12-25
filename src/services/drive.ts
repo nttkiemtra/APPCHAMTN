@@ -436,6 +436,67 @@ function isDriveAuthFailureStatus(status: number, errBody?: any): boolean {
   );
 }
 
+function isDriveRetryableStatus(status: number, errBody?: any): boolean {
+  if (status === 429 || status === 500 || status === 502 || status === 503 || status === 504) {
+    return true;
+  }
+  if (status === 403) {
+    const reason: string = String(errBody?.error?.errors?.[0]?.reason || '').toLowerCase();
+    return (
+      reason.includes('ratelimit') ||
+      reason.includes('userratelimitexceeded') ||
+      reason.includes('backenderror')
+    );
+  }
+  return false;
+}
+
+async function sleepMs(ms: number): Promise<void> {
+  await new Promise(resolve => setTimeout(resolve, ms));
+}
+
+/**
+ * Executes a Google Drive fetch call with jittered exponential backoff on HTTP 429 / 5xx / Drive rate-limit
+ * errors or transient network hiccups. Never retries 401/permission failures.
+ */
+async function fetchWithRateLimitRetry(
+  requestFactory: () => Promise<Response>,
+  maxRetries: number = 3
+): Promise<Response> {
+  let attempt = 0;
+  let lastErr: unknown = null;
+
+  while (attempt <= maxRetries) {
+    try {
+      const res = await requestFactory();
+      if (res.ok || attempt === maxRetries) {
+        return res;
+      }
+      const errBody = await res.clone().json().catch(() => ({}));
+      if (isDriveAuthFailureStatus(res.status, errBody) || !isDriveRetryableStatus(res.status, errBody)) {
+        return res;
+      }
+      const retryAfterSec = Number(res.headers.get('Retry-After') || 0);
+      const baseDelay =
+        Number.isFinite(retryAfterSec) && retryAfterSec > 0
+          ? Math.min(8000, retryAfterSec * 1000)
+          : Math.min(5000, 600 * Math.pow(2, attempt));
+      const jitter = Math.floor(Math.random() * 250);
+      await sleepMs(baseDelay + jitter);
+    } catch (netErr) {
+      lastErr = netErr;
+      if (attempt === maxRetries) {
+        throw netErr;
+      }
+      const baseDelay = Math.min(5000, 600 * Math.pow(2, attempt));
+      await sleepMs(baseDelay + Math.floor(Math.random() * 250));
+    }
+    attempt++;
+  }
+
+  throw lastErr || new Error('Google Drive request failed after retries.');
+}
+
 async function acquirePrimarySyncToken(interactive: boolean): Promise<string | null> {
   const existing = getPrimaryAccessToken();
   if (existing) return existing;
@@ -614,7 +675,8 @@ export async function uploadExamImageToSyncDrive(
   record: GradedRecord,
   imageBlob: Blob,
   folderId: string,
-  folderContext?: { sessionName?: string; className?: string }
+  folderContext?: { sessionName?: string; className?: string },
+  interactive: boolean = true
 ): Promise<string> {
   const fileName = buildSyncImageFileName(record);
   const boundary = '-------omrsync314159265358979';
@@ -636,39 +698,44 @@ export async function uploadExamImageToSyncDrive(
       type: `multipart/related; boundary=${boundary}`
     });
 
-    return fetch(
-      'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name',
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': `multipart/related; boundary=${boundary}`
-        },
-        body
-      }
+    return fetchWithRateLimitRetry(() =>
+      fetch(
+        'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name',
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': `multipart/related; boundary=${boundary}`
+          },
+          body
+        }
+      )
     );
   };
 
   let activeFolderId = folderId;
-  let token = await requirePrimarySyncToken(true);
+  let token = await requirePrimarySyncToken(interactive);
   let res = await sendUpload(token, activeFolderId);
 
   if (!res.ok) {
     const errBody = await res.json().catch(() => ({}));
     if (isDriveAuthFailureStatus(res.status, errBody)) {
       invalidatePrimaryAccessToken();
+      if (!interactive) {
+        throw new DriveAuthError('AUTH_REQUIRED', 'Phiên Google Drive đã hết hạn.');
+      }
       token = await requirePrimarySyncToken(true);
       res = await sendUpload(token, activeFolderId);
     } else if (res.status === 404) {
       // Folder or parent subfolder may have been deleted manually on Drive; recreate once
       clearSyncFolderCache();
-      const recreatedRootId = await getOrCreateSyncFolder(true);
+      const recreatedRootId = await getOrCreateSyncFolder(interactive);
       activeFolderId = folderContext
         ? await getOrCreateSessionClassSyncFolder(
             recreatedRootId,
             folderContext.sessionName || record.sessionName || 'Đợt chấm',
             folderContext.className || record.className || 'Chưa phân lớp',
-            true
+            interactive
           )
         : recreatedRootId;
       res = await sendUpload(token, activeFolderId);
@@ -705,13 +772,15 @@ export async function downloadSyncedExamImageFromDrive(
   if (!token) return null;
 
   const fetchMedia = (accessToken: string) =>
-    fetch(
-      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(driveFileId.trim())}?alt=media&acknowledgeAbuse=true`,
-      {
-        headers: {
-          Authorization: `Bearer ${accessToken}`
+    fetchWithRateLimitRetry(() =>
+      fetch(
+        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(driveFileId.trim())}?alt=media&acknowledgeAbuse=true`,
+        {
+          headers: {
+            Authorization: `Bearer ${accessToken}`
+          }
         }
-      }
+      )
     );
 
   let res = await fetchMedia(token);
@@ -750,6 +819,8 @@ export async function downloadSyncedExamImageFromDrive(
 export interface DriveSessionSyncPayload {
   schemaVersion: 1;
   updatedAt: string;
+  deviceId?: string;
+  syncVersion?: number;
   session: ExamSession;
   records: GradedRecord[];
 }
@@ -764,11 +835,34 @@ const SESSION_DATA_FILE_NAME = 'session_data.json';
 const WORKSPACE_INDEX_FILE_NAME = 'omr_workspace_index.json';
 
 function stripHeavyRecordFieldsForDriveJson(record: GradedRecord): GradedRecord {
-  const { annotatedImgData: _ignoredImg, ...rest } = record;
+  const { annotatedImgData: _ignoredImg, syncStatus: _ignoredSyncStatus, ...rest } = record;
   return {
     ...rest,
     syncedToCloud: true
   };
+}
+
+function stripClientOnlySessionFieldsForDriveJson(session: ExamSession): ExamSession {
+  const { syncStatus: _ignoredSyncStatus, ...rest } = session;
+  return {
+    ...rest,
+    updatedAt: rest.updatedAt || new Date().toISOString()
+  };
+}
+
+function isCandidateNewer(
+  candidate: { syncVersion?: number; updatedAt?: string },
+  existing: { syncVersion?: number; updatedAt?: string }
+): boolean {
+  const candVer = typeof candidate.syncVersion === 'number' ? candidate.syncVersion : 0;
+  const existVer = typeof existing.syncVersion === 'number' ? existing.syncVersion : 0;
+  if (candVer !== existVer) return candVer > existVer;
+  const candTime = candidate.updatedAt ? Date.parse(candidate.updatedAt) : 0;
+  const existTime = existing.updatedAt ? Date.parse(existing.updatedAt) : 0;
+  if (!Number.isNaN(candTime) && !Number.isNaN(existTime) && candTime !== existTime) {
+    return candTime >= existTime;
+  }
+  return true;
 }
 
 async function fetchDriveJsonWithRetry(
@@ -777,7 +871,7 @@ async function fetchDriveJsonWithRetry(
   interactive: boolean
 ): Promise<Response> {
   let token = await requirePrimarySyncToken(interactive);
-  let res = await fetch(url, initFactory(token));
+  let res = await fetchWithRateLimitRetry(() => fetch(url, initFactory(token)));
   if (!res.ok) {
     const errBody = await res.clone().json().catch(() => ({}));
     if (isDriveAuthFailureStatus(res.status, errBody)) {
@@ -786,7 +880,7 @@ async function fetchDriveJsonWithRetry(
         throw new DriveAuthError('AUTH_REQUIRED', 'Phiên Google Drive đã hết hạn.');
       }
       token = await requirePrimarySyncToken(true);
-      res = await fetch(url, initFactory(token));
+      res = await fetchWithRateLimitRetry(() => fetch(url, initFactory(token)));
     }
   }
   return res;
@@ -826,15 +920,30 @@ async function upsertDriveJsonFile(params: {
   const jsonText = JSON.stringify(payload);
 
   if (existingFileId) {
+    const patchBoundary = '-------omrjsonpatch2026314159';
+    const patchMeta = {
+      name: fileName,
+      mimeType: 'application/json',
+      appProperties
+    };
+    const patchBody =
+      `\r\n--${patchBoundary}\r\n` +
+      'Content-Type: application/json; charset=UTF-8\r\n\r\n' +
+      JSON.stringify(patchMeta) +
+      `\r\n--${patchBoundary}\r\n` +
+      'Content-Type: application/json; charset=UTF-8\r\n\r\n' +
+      jsonText +
+      `\r\n--${patchBoundary}--`;
+
     const patchRes = await fetchDriveJsonWithRetry(
-      `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(existingFileId)}?uploadType=media&fields=id`,
+      `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(existingFileId)}?uploadType=multipart&fields=id`,
       token => ({
         method: 'PATCH',
         headers: {
           Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json; charset=UTF-8'
+          'Content-Type': `multipart/related; boundary=${patchBoundary}`
         },
-        body: jsonText
+        body: patchBody
       }),
       interactive
     );
@@ -960,22 +1069,29 @@ export async function syncSessionDataJsonToDrive(
     }
   }
 
-  // Local records take priority (preserving any remote driveFileId if local lacks one)
+  // Local records merge cleanly using syncVersion/updatedAt (preserving any remote driveFileId)
   localSessionRecords.forEach(loc => {
     if (!loc?.id) return;
     const prevRemote = mergedById.get(loc.id);
-    const cleaned = stripHeavyRecordFieldsForDriveJson({
-      ...loc,
-      driveFileId: loc.driveFileId || prevRemote?.driveFileId
-    });
-    mergedById.set(loc.id, cleaned);
+    if (!prevRemote || isCandidateNewer(loc, prevRemote)) {
+      const cleaned = stripHeavyRecordFieldsForDriveJson({
+        ...loc,
+        driveFileId: loc.driveFileId || prevRemote?.driveFileId
+      });
+      mergedById.set(loc.id, cleaned);
+    } else if (loc.driveFileId && !prevRemote.driveFileId) {
+      mergedById.set(loc.id, { ...prevRemote, driveFileId: loc.driveFileId });
+    }
   });
 
+  const cleanSession = stripClientOnlySessionFieldsForDriveJson(session);
   const mergedRecords = Array.from(mergedById.values());
   const payload: DriveSessionSyncPayload = {
     schemaVersion: 1,
-    updatedAt: new Date().toISOString(),
-    session,
+    updatedAt: cleanSession.updatedAt || new Date().toISOString(),
+    ...(cleanSession.deviceId ? { deviceId: cleanSession.deviceId } : {}),
+    ...(typeof cleanSession.syncVersion === 'number' ? { syncVersion: cleanSession.syncVersion } : {}),
+    session: cleanSession,
     records: mergedRecords
   };
 
@@ -986,7 +1102,8 @@ export async function syncSessionDataJsonToDrive(
     fileName: SESSION_DATA_FILE_NAME,
     appProperties: {
       omrType: 'session_data',
-      sessionId: session.id
+      sessionId: session.id,
+      isArchived: cleanSession.isArchived ? 'true' : 'false'
     },
     payload,
     interactive
@@ -1085,13 +1202,16 @@ export async function trashSessionDataOnDrive(
  */
 export async function fetchAllGradingDataFromDrive(
   interactive: boolean = true,
-  onProgress?: (info: { current: number; total: number; message: string }) => void
+  onProgress?: (info: { current: number; total: number; message: string }) => void,
+  options?: { includeArchived?: boolean }
 ): Promise<{
   sessions: ExamSession[];
   records: GradedRecord[];
   customTemplates: ExamTemplate[];
   hasDriveData: boolean;
+  skippedArchivedSessionIds: string[];
 } | null> {
+  const includeArchived = options?.includeArchived !== false;
   const token = await acquirePrimarySyncToken(interactive);
   if (!token) {
     if (interactive) {
@@ -1139,12 +1259,19 @@ export async function fetchAllGradingDataFromDrive(
   } while (pageToken);
 
   if (files.length === 0) {
-    return { sessions: [], records: [], customTemplates: [], hasDriveData: false };
+    return {
+      sessions: [],
+      records: [],
+      customTemplates: [],
+      hasDriveData: false,
+      skippedArchivedSessionIds: []
+    };
   }
 
   // Deduplicate by sessionId / workspace_index (keep latest modifiedTime since query is ordered desc)
   let indexFileId: string | null = null;
   const sessionFilesBySessionId = new Map<string, string>();
+  const skippedArchivedSessionIds: string[] = [];
   files.forEach(f => {
     if (!f?.id) return;
     const omrType = f.appProperties?.omrType;
@@ -1156,8 +1283,12 @@ export async function fetchAllGradingDataFromDrive(
     } else if (omrType === 'session_data') {
       const sid = f.appProperties?.sessionId || f.id;
       if (!sessionFilesBySessionId.has(sid)) {
-        sessionFilesBySessionId.set(sid, f.id);
         syncJsonFileIdCache.set(`${uid}::session_json::${sid}`, f.id);
+        if (!includeArchived && f.appProperties?.isArchived === 'true') {
+          skippedArchivedSessionIds.push(sid);
+          return;
+        }
+        sessionFilesBySessionId.set(sid, f.id);
       }
     }
   });
@@ -1196,12 +1327,16 @@ export async function fetchAllGradingDataFromDrive(
         message: `Đang tải dữ liệu đợt chấm từ Google Drive (${completed}/${totalDownloads})...`
       });
       if (payload?.session?.id) {
-        sessionsMap.set(payload.session.id, payload.session);
+        sessionsMap.set(payload.session.id, {
+          ...payload.session,
+          updatedAt: payload.session.updatedAt || payload.updatedAt,
+          syncStatus: 'synced'
+        });
       }
       if (Array.isArray(payload?.records)) {
         payload.records.forEach(r => {
           if (r?.id) {
-            recordsMap.set(r.id, { ...r, syncedToCloud: true });
+            recordsMap.set(r.id, { ...r, syncedToCloud: true, syncStatus: 'synced' });
           }
         });
       }
@@ -1216,7 +1351,60 @@ export async function fetchAllGradingDataFromDrive(
     sessions: Array.from(sessionsMap.values()),
     records: Array.from(recordsMap.values()),
     customTemplates,
-    hasDriveData: sessionsMap.size > 0 || recordsMap.size > 0 || customTemplates.length > 0
+    hasDriveData:
+      sessionsMap.size > 0 ||
+      recordsMap.size > 0 ||
+      customTemplates.length > 0 ||
+      skippedArchivedSessionIds.length > 0,
+    skippedArchivedSessionIds
+  };
+}
+
+/**
+ * Lazily fetches a single session's `session_data.json` from Google Drive on demand
+ * (used when the teacher opens an archived session or historical academic year).
+ */
+export async function fetchSingleSessionDataFromDrive(
+  sessionId: string,
+  interactive: boolean = false
+): Promise<{ session?: ExamSession; records: GradedRecord[] } | null> {
+  if (!sessionId) return null;
+  const token = await acquirePrimarySyncToken(interactive);
+  if (!token) return null;
+
+  const uid = auth.currentUser?.uid || 'default';
+  const cacheKey = `${uid}::session_json::${sessionId}`;
+  let fileId: string | null = syncJsonFileIdCache.get(cacheKey) || null;
+  if (!fileId) {
+    const found = await findDriveJsonFileByAppProperty(
+      `appProperties has { key='omrType' and value='session_data' } and appProperties has { key='sessionId' and value='${escapeDriveQueryValue(sessionId)}' }`,
+      interactive
+    );
+    if (found?.id) {
+      fileId = found.id;
+      syncJsonFileIdCache.set(cacheKey, fileId);
+    }
+  }
+  if (!fileId) return null;
+
+  const payload = await downloadDriveJsonFile<DriveSessionSyncPayload>(fileId, interactive);
+  if (!payload) return null;
+
+  const records: GradedRecord[] = Array.isArray(payload.records)
+    ? payload.records
+        .filter(r => Boolean(r?.id))
+        .map(r => ({ ...r, syncedToCloud: true, syncStatus: 'synced' as const }))
+    : [];
+
+  return {
+    session: payload.session
+      ? {
+          ...payload.session,
+          updatedAt: payload.session.updatedAt || payload.updatedAt,
+          syncStatus: 'synced'
+        }
+      : undefined,
+    records
   };
 }
 
@@ -1261,4 +1449,130 @@ export async function testDriveSyncConnection(
     };
   }
 }
+
+export function hasActiveDriveSyncToken(): boolean {
+  return Boolean(getPrimaryAccessToken());
+}
+
+export function isDriveSyncAuthError(err: unknown): boolean {
+  if (!err) return false;
+  if (err instanceof DriveAuthError) return true;
+  const anyErr = err as { name?: string; code?: string; message?: string };
+  if (anyErr.name === 'DriveSyncAuthError' || anyErr.name === 'DriveAuthError') return true;
+  if (anyErr.code === 'AUTH_REQUIRED' || anyErr.code === 'PERMISSION_REQUIRED') return true;
+  const msg = String(anyErr.message || '').toLowerCase();
+  return (
+    msg.includes('cấp quyền google drive') ||
+    msg.includes('phiên google drive đã hết hạn') ||
+    msg.includes('auth_required')
+  );
+}
+
+// ============================================================================
+// PERSISTENT ACCOUNT-SCOPED AUTO-SYNC QUEUE (LOCALSTORAGE)
+// ============================================================================
+
+export interface SyncQueueItem {
+  key: string;
+  kind: 'record' | 'session';
+  id: string;
+  sessionId: string;
+  enqueuedAt: string;
+  syncVersion: number;
+  attempts: number;
+  lastError?: string;
+}
+
+function getSyncQueueStorageKey(accountKey: string): string {
+  return `omr_acct::${(accountKey || 'guest').trim().toLowerCase()}::sync_queue_v1`;
+}
+
+export function makeSyncQueueKey(kind: 'record' | 'session', id: string): string {
+  return `${kind}:${id}`;
+}
+
+export function loadSyncQueue(accountKey: string): SyncQueueItem[] {
+  if (!accountKey || accountKey === 'guest') return [];
+  try {
+    const raw = localStorage.getItem(getSyncQueueStorageKey(accountKey));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is SyncQueueItem =>
+        Boolean(item && typeof item.key === 'string' && typeof item.id === 'string' && (item.kind === 'record' || item.kind === 'session'))
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function saveSyncQueue(accountKey: string, items: SyncQueueItem[]): void {
+  if (!accountKey || accountKey === 'guest') return;
+  try {
+    const key = getSyncQueueStorageKey(accountKey);
+    if (items.length === 0) {
+      localStorage.removeItem(key);
+    } else {
+      // Keep localStorage mirror bounded safely while full large queues persist in IndexedDB
+      localStorage.setItem(key, JSON.stringify(items.slice(-2000)));
+    }
+  } catch (err) {
+    console.warn('Could not persist sync queue mirror to localStorage:', err);
+  }
+}
+
+export function enqueueSyncItem(
+  accountKey: string,
+  input: { kind: 'record' | 'session'; id: string; sessionId: string; syncVersion?: number }
+): SyncQueueItem[] {
+  if (!accountKey || accountKey === 'guest' || !input.id) return [];
+  const current = loadSyncQueue(accountKey);
+  const key = makeSyncQueueKey(input.kind, input.id);
+  const idx = current.findIndex(item => item.key === key);
+  const nextItem: SyncQueueItem = {
+    key,
+    kind: input.kind,
+    id: input.id,
+    sessionId: input.sessionId || input.id,
+    enqueuedAt: new Date().toISOString(),
+    syncVersion: typeof input.syncVersion === 'number' && Number.isFinite(input.syncVersion) ? input.syncVersion : 1,
+    attempts: idx >= 0 ? current[idx].attempts : 0
+  };
+  const updated =
+    idx >= 0
+      ? current.map((item, i) => (i === idx ? nextItem : item))
+      : [...current, nextItem];
+  saveSyncQueue(accountKey, updated);
+  return updated;
+}
+
+export function removeSyncQueueKeys(accountKey: string, keys: string[]): SyncQueueItem[] {
+  if (!accountKey || accountKey === 'guest' || keys.length === 0) {
+    return loadSyncQueue(accountKey);
+  }
+  const removeSet = new Set(keys);
+  const updated = loadSyncQueue(accountKey).filter(item => !removeSet.has(item.key));
+  saveSyncQueue(accountKey, updated);
+  return updated;
+}
+
+export function markSyncQueueError(
+  accountKey: string,
+  keys: string[],
+  errorMsg: string
+): SyncQueueItem[] {
+  if (!accountKey || accountKey === 'guest' || keys.length === 0) {
+    return loadSyncQueue(accountKey);
+  }
+  const targetSet = new Set(keys);
+  const updated = loadSyncQueue(accountKey).map(item =>
+    targetSet.has(item.key)
+      ? { ...item, attempts: item.attempts + 1, lastError: errorMsg.slice(0, 200) }
+      : item
+  );
+  saveSyncQueue(accountKey, updated);
+  return updated;
+}
+
 

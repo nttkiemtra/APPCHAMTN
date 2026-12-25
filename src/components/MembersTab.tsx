@@ -16,9 +16,12 @@ import {
   Sparkles,
   Info,
   CalendarPlus,
-  UserCheck
+  UserCheck,
+  History,
+  ChevronDown,
+  ChevronUp
 } from 'lucide-react';
-import { AppMember, Language, UserProfile } from '../types';
+import { AdminAuditAction, AdminAuditLog, AppMember, Language, UserProfile } from '../types';
 import {
   ROOT_ADMIN_EMAIL,
   getTodayDateString,
@@ -26,14 +29,18 @@ import {
   addDaysToDateString,
   calculateDaysRemaining,
   saveMemberToCloud,
+  updateMemberFieldsOnCloud,
   deleteMemberFromCloud,
-  emailToDocId
+  emailToDocId,
+  logAdminAction,
+  fetchAdminLogsFromCloud
 } from '../services/memberService';
 import { appAlert, appConfirm, appToast } from '../services/dialogService';
 
 interface MembersTabProps {
   members: AppMember[];
   onMembersChange: (newMembers: AppMember[]) => void;
+  onRefreshMembers?: () => Promise<AppMember[]>;
   currentUserProfile: UserProfile | null;
   language: Language;
 }
@@ -41,6 +48,7 @@ interface MembersTabProps {
 export const MembersTab: React.FC<MembersTabProps> = ({
   members,
   onMembersChange,
+  onRefreshMembers,
   currentUserProfile,
   language
 }) => {
@@ -60,7 +68,8 @@ export const MembersTab: React.FC<MembersTabProps> = ({
   // Filters & Search
   const [searchTerm, setSearchTerm] = useState('');
   const [roleFilter, setRoleFilter] = useState<'all' | 'admin' | 'user'>('all');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'expiring' | 'expired' | 'locked'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'expiring' | 'expired' | 'locked' | 'expired_or_locked'>('all');
+  const [isRefreshing, setIsRefreshing] = useState(false);
 
   // Modals state
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
@@ -79,6 +88,85 @@ export const MembersTab: React.FC<MembersTabProps> = ({
 
   // Extend Modal Form
   const [extendEndDate, setExtendEndDate] = useState('');
+
+  // Basic immutable Admin Audit Log (lazily loaded on expand to keep Firestore read quota low)
+  const [isLogsOpen, setIsLogsOpen] = useState(false);
+  const [adminLogs, setAdminLogs] = useState<AdminAuditLog[]>([]);
+  const [isLoadingLogs, setIsLoadingLogs] = useState(false);
+  const [logsError, setLogsError] = useState<string | null>(null);
+
+  const loadAdminLogs = async () => {
+    if (!isAdmin) return;
+    setIsLoadingLogs(true);
+    setLogsError(null);
+    try {
+      const items = await fetchAdminLogsFromCloud(40);
+      setAdminLogs(items);
+    } catch (err: any) {
+      setLogsError(err?.message || 'Không thể tải nhật ký thao tác Admin.');
+    } finally {
+      setIsLoadingLogs(false);
+    }
+  };
+
+  const handleToggleLogs = () => {
+    const nextOpen = !isLogsOpen;
+    setIsLogsOpen(nextOpen);
+    if (nextOpen && adminLogs.length === 0 && !isLoadingLogs) {
+      void loadAdminLogs();
+    }
+  };
+
+  const recordAudit = (
+    action: AdminAuditAction,
+    targetEmail: string,
+    targetName: string,
+    summary: string
+  ) => {
+    void logAdminAction({
+      action,
+      actorName: currentUserProfile?.displayName || currentUserProfile?.email,
+      targetEmail,
+      targetName,
+      summary
+    }).then(() => {
+      if (isLogsOpen) {
+        void loadAdminLogs();
+      }
+    });
+  };
+
+  const getAuditBadge = (action: AdminAuditAction) => {
+    switch (action) {
+      case 'add_member':
+        return { label: 'Thêm mới', cls: 'bg-emerald-100 text-emerald-800 border-emerald-200' };
+      case 'extend_member':
+        return { label: 'Gia hạn', cls: 'bg-indigo-100 text-indigo-800 border-indigo-200' };
+      case 'lock_member':
+        return { label: 'Khóa', cls: 'bg-amber-100 text-amber-900 border-amber-200' };
+      case 'unlock_member':
+        return { label: 'Mở khóa', cls: 'bg-emerald-100 text-emerald-800 border-emerald-200' };
+      case 'change_role':
+        return { label: 'Đổi quyền', cls: 'bg-sky-100 text-sky-800 border-sky-200' };
+      case 'delete_member':
+        return { label: 'Xóa', cls: 'bg-rose-100 text-rose-800 border-rose-200' };
+      default:
+        return { label: action, cls: 'bg-slate-100 text-slate-700 border-slate-200' };
+    }
+  };
+
+  const handleRefreshMembersClick = async () => {
+    if (!onRefreshMembers || isRefreshing) return;
+    setIsRefreshing(true);
+    try {
+      const latest = await onRefreshMembers();
+      appToast(`Đã cập nhật danh sách thành viên (${latest.length} tài khoản).`, 'success');
+    } catch (err: any) {
+      appAlert(err?.message || 'Không thể tải lại danh sách thành viên từ Cloud.', 'error');
+    } finally {
+      setIsRefreshing(false);
+    }
+  };
 
   // Open Add Modal with fresh defaults
   const handleOpenAddModal = () => {
@@ -134,6 +222,12 @@ export const MembersTab: React.FC<MembersTabProps> = ({
       };
 
       await saveMemberToCloud(newMember);
+      recordAudit(
+        'add_member',
+        newMember.email,
+        newMember.displayName,
+        `Thêm ${newMember.role === 'admin' ? 'Admin' : 'Giáo viên'} (${newMember.startDate} → ${newMember.endDate})`
+      );
 
       const updated = [newMember, ...members];
       onMembersChange(updated);
@@ -159,14 +253,16 @@ export const MembersTab: React.FC<MembersTabProps> = ({
 
     setIsSaving(true);
     try {
-      const updatedMember: AppMember = {
-        ...extendingMember,
+      const updatedMember = await updateMemberFieldsOnCloud(extendingMember, {
         endDate: extendEndDate,
-        status: 'active', // re-activate if expired or locked due to expiration
-        updatedAt: new Date().toISOString()
-      };
-
-      await saveMemberToCloud(updatedMember);
+        status: 'active' // re-activate if expired or locked due to expiration
+      });
+      recordAudit(
+        'extend_member',
+        updatedMember.email,
+        updatedMember.displayName,
+        `Gia hạn từ ${extendingMember.endDate} → ${extendEndDate}`
+      );
 
       const updatedList = members.map(m => (m.id === updatedMember.id ? updatedMember : m));
       onMembersChange(updatedList);
@@ -211,14 +307,16 @@ export const MembersTab: React.FC<MembersTabProps> = ({
     });
     if (!confirmed) return;
 
-    const updatedMember: AppMember = {
-      ...member,
-      status: newStatus,
-      updatedAt: new Date().toISOString()
-    };
-
     try {
-      await saveMemberToCloud(updatedMember);
+      const updatedMember = await updateMemberFieldsOnCloud(member, {
+        status: newStatus
+      });
+      recordAudit(
+        newStatus === 'locked' ? 'lock_member' : 'unlock_member',
+        updatedMember.email,
+        updatedMember.displayName,
+        newStatus === 'locked' ? 'Tạm khóa quyền truy cập' : 'Mở khóa quyền truy cập'
+      );
       onMembersChange(members.map(m => (m.id === updatedMember.id ? updatedMember : m)));
       appToast(
         newStatus === 'locked'
@@ -255,14 +353,16 @@ export const MembersTab: React.FC<MembersTabProps> = ({
     });
     if (!confirmed) return;
 
-    const updatedMember: AppMember = {
-      ...member,
-      role: nextRole,
-      updatedAt: new Date().toISOString()
-    };
-
     try {
-      await saveMemberToCloud(updatedMember);
+      const updatedMember = await updateMemberFieldsOnCloud(member, {
+        role: nextRole
+      });
+      recordAudit(
+        'change_role',
+        updatedMember.email,
+        updatedMember.displayName,
+        `Chuyển vai trò thành ${roleLabel}`
+      );
       onMembersChange(members.map(m => (m.id === updatedMember.id ? updatedMember : m)));
       appToast(`Đã chuyển vai trò ${member.displayName} thành ${roleLabel}.`, 'success');
     } catch (err: any) {
@@ -294,6 +394,12 @@ export const MembersTab: React.FC<MembersTabProps> = ({
     try {
       const success = await deleteMemberFromCloud(member.id, member.email);
       if (success) {
+        recordAudit(
+          'delete_member',
+          member.email,
+          member.displayName,
+          `Xóa thành viên (${member.role === 'admin' ? 'Admin' : 'Giáo viên'}) khỏi whitelist`
+        );
         onMembersChange(members.filter(m => m.id !== member.id));
         appToast(`Đã xóa ${member.displayName} khỏi danh sách.`, 'info');
       }
@@ -344,6 +450,9 @@ export const MembersTab: React.FC<MembersTabProps> = ({
     if (statusFilter === 'locked') {
       return m.status === 'locked';
     }
+    if (statusFilter === 'expired_or_locked') {
+      return m.status === 'locked' || daysRemaining < 0;
+    }
 
     return true;
   });
@@ -369,13 +478,27 @@ export const MembersTab: React.FC<MembersTabProps> = ({
           </div>
 
           {isAdmin ? (
-            <button
-              onClick={handleOpenAddModal}
-              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl shadow-sm transition shrink-0 active:scale-95"
-            >
-              <UserPlus className="w-4 h-4" />
-              <span>{isVi ? 'Thêm Giáo Viên Mới' : 'Add Teacher'}</span>
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              {onRefreshMembers && (
+                <button
+                  type="button"
+                  onClick={handleRefreshMembersClick}
+                  disabled={isRefreshing}
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 bg-slate-100 hover:bg-slate-200 disabled:opacity-60 text-slate-700 border border-slate-200 text-xs font-bold rounded-xl transition"
+                  title="Tải lại danh sách thành viên mới nhất từ Cloud"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
+                  <span className="hidden sm:inline">{isVi ? 'Làm mới' : 'Refresh'}</span>
+                </button>
+              )}
+              <button
+                onClick={handleOpenAddModal}
+                className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl shadow-sm transition shrink-0 active:scale-95"
+              >
+                <UserPlus className="w-4 h-4" />
+                <span>{isVi ? 'Thêm Giáo Viên Mới' : 'Add Teacher'}</span>
+              </button>
+            </div>
           ) : (
             <div className="px-3 py-1.5 bg-amber-50 border border-amber-200 rounded-xl text-amber-800 text-xs font-semibold flex items-center gap-1.5 self-start sm:self-center">
               <Info className="w-3.5 h-3.5 shrink-0" />
@@ -423,9 +546,11 @@ export const MembersTab: React.FC<MembersTabProps> = ({
           </div>
 
           <div
-            onClick={() => setStatusFilter(statusFilter === 'expired' ? 'all' : 'expired')}
+            onClick={() =>
+              setStatusFilter(statusFilter === 'expired_or_locked' ? 'all' : 'expired_or_locked')
+            }
             className={`border rounded-xl p-3 cursor-pointer transition ${
-              statusFilter === 'expired'
+              statusFilter === 'expired_or_locked'
                 ? 'bg-rose-100 border-rose-400 ring-2 ring-rose-400/30'
                 : expiredOrLockedCount > 0
                 ? 'bg-rose-50 border-rose-200 hover:bg-rose-100/70'
@@ -486,6 +611,7 @@ export const MembersTab: React.FC<MembersTabProps> = ({
             <option value="all">Tất cả trạng thái</option>
             <option value="active">Đang hoạt động</option>
             <option value="expiring">Sắp hết hạn (≤10 ngày)</option>
+            <option value="expired_or_locked">Hết hạn / Đang khóa</option>
             <option value="expired">Đã hết hạn</option>
             <option value="locked">Đang bị khóa</option>
           </select>
@@ -873,6 +999,95 @@ export const MembersTab: React.FC<MembersTabProps> = ({
           </table>
         </div>
       </div>
+
+      {/* Collapsible Basic Admin Activity Log */}
+      {isAdmin && (
+        <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xs">
+          <div className="px-4 py-3 flex items-center justify-between gap-2 bg-slate-50/70">
+            <button
+              type="button"
+              onClick={handleToggleLogs}
+              className="flex items-center gap-2 text-left min-w-0 flex-1"
+            >
+              <History className="w-4 h-4 text-indigo-600 shrink-0" />
+              <span className="text-xs sm:text-sm font-bold text-slate-800 truncate">
+                {isVi ? 'Nhật ký thao tác Admin' : 'Admin Activity Log'}
+              </span>
+              {adminLogs.length > 0 && (
+                <span className="text-[11px] font-semibold text-slate-500 tabular-nums">
+                  ({adminLogs.length})
+                </span>
+              )}
+              {isLogsOpen ? (
+                <ChevronUp className="w-4 h-4 text-slate-400 shrink-0 ml-1" />
+              ) : (
+                <ChevronDown className="w-4 h-4 text-slate-400 shrink-0 ml-1" />
+              )}
+            </button>
+            {isLogsOpen && (
+              <button
+                type="button"
+                onClick={() => void loadAdminLogs()}
+                disabled={isLoadingLogs}
+                className="min-h-[34px] px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-700 inline-flex items-center gap-1 disabled:opacity-50 shrink-0"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isLoadingLogs ? 'animate-spin' : ''}`} />
+                <span>{isVi ? 'Làm mới' : 'Refresh'}</span>
+              </button>
+            )}
+          </div>
+
+          {isLogsOpen && (
+            <div className="border-t border-slate-200">
+              {logsError && (
+                <div className="p-3 text-xs text-rose-700 bg-rose-50 flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>{logsError}</span>
+                </div>
+              )}
+              {isLoadingLogs && adminLogs.length === 0 ? (
+                <div className="p-6 text-center text-xs text-slate-500">
+                  {isVi ? 'Đang tải nhật ký thao tác...' : 'Loading activity log...'}
+                </div>
+              ) : adminLogs.length === 0 ? (
+                <div className="p-6 text-center text-xs text-slate-500">
+                  {isVi
+                    ? 'Chưa có thao tác quản trị nào được ghi nhận.'
+                    : 'No admin actions recorded yet.'}
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100 max-h-72 overflow-y-auto">
+                  {adminLogs.map(log => {
+                    const badge = getAuditBadge(log.action);
+                    const timeStr = new Date(log.createdAt).toLocaleString('vi-VN');
+                    return (
+                      <div key={log.id} className="px-4 py-2.5 text-xs flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-3">
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${badge.cls}`}>
+                            {badge.label}
+                          </span>
+                          <span className="text-[11px] font-mono text-slate-500 whitespace-nowrap">
+                            {timeStr}
+                          </span>
+                        </div>
+                        <div className="min-w-0 flex-1 text-slate-700">
+                          <span className="font-bold text-slate-900">{log.targetName}</span>{' '}
+                          <span className="text-slate-500 font-mono text-[11px]">({log.targetEmail})</span>
+                          <span className="text-slate-400"> — </span>
+                          <span>{log.summary}</span>
+                        </div>
+                        <div className="text-[11px] text-slate-500 font-mono shrink-0">
+                          bởi {log.actorEmail}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Info notice box */}
       <div className="bg-indigo-50/70 border border-indigo-200 rounded-2xl p-3.5 text-xs text-slate-600 flex items-start gap-2.5">

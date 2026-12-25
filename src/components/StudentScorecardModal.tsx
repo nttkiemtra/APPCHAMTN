@@ -9,19 +9,22 @@ import {
   CheckCircle2,
   XCircle,
   HelpCircle,
-  RefreshCw
+  RefreshCw,
+  Image as ImageIcon
 } from 'lucide-react';
 import { ExamTemplate, GradedRecord, Language } from '../types';
 import { fetchIndividualStudentFeedback, StudentAIFeedback } from '../services/gemini';
 import { createDriveFolder, uploadFileToDrive } from '../services/drive';
 import { appAlert, appConfirm, appToast } from '../services/dialogService';
-import { formatRecordPartScore } from '../services/omr';
+import { calculateTemplateMaxScore, formatRecordPartScore } from '../services/omr';
 
 interface StudentScorecardModalProps {
   language: Language;
   record: GradedRecord;
   template?: ExamTemplate;
   academicYear?: string;
+  isHydratingImage?: boolean;
+  onRetryHydrateImage?: () => void;
   onSaveRecord?: (updated: GradedRecord) => void;
   onClose: () => void;
 }
@@ -31,6 +34,8 @@ export const StudentScorecardModal: React.FC<StudentScorecardModalProps> = ({
   record,
   template,
   academicYear,
+  isHydratingImage = false,
+  onRetryHydrateImage,
   onSaveRecord,
   onClose
 }) => {
@@ -43,54 +48,64 @@ export const StudentScorecardModal: React.FC<StudentScorecardModalProps> = ({
   const [isLoadingAi, setIsLoadingAi] = useState(false);
   const [isSavingToDrive, setIsSavingToDrive] = useState(false);
   const [driveLink, setDriveLink] = useState<string | null>(null);
+  const [showAnnotatedImage, setShowAnnotatedImage] = useState(true);
 
-  // Determine achievement level
+  const rawTemplateMax = template ? calculateTemplateMaxScore(template) : 10;
+  const maxScore = rawTemplateMax > 0 ? Math.max(rawTemplateMax, Number(record.totalScore || 0)) : 10;
+  const maxScoreLabel = Number.isInteger(maxScore)
+    ? String(maxScore)
+    : maxScore.toFixed(2).replace(/\.?0+$/, '');
+  const scorePercent = maxScore > 0 ? (Number(record.totalScore || 0) / maxScore) * 100 : 0;
+
+  // Determine achievement level based on percentage of maxScore
   let badgeColor = 'bg-emerald-100 text-emerald-800 border-emerald-300';
   let badgeLabel = 'Xuất Sắc';
-  if (record.totalScore < 5.0) {
+  const eps = 1e-6;
+  if (scorePercent + eps < 50) {
     badgeColor = 'bg-rose-100 text-rose-800 border-rose-300';
     badgeLabel = 'Cần Cố Gắng';
-  } else if (record.totalScore < 6.5) {
+  } else if (scorePercent + eps < 65) {
     badgeColor = 'bg-amber-100 text-amber-800 border-amber-300';
     badgeLabel = 'Trung Bình';
-  } else if (record.totalScore < 8.0) {
+  } else if (scorePercent + eps < 80) {
     badgeColor = 'bg-indigo-100 text-indigo-800 border-indigo-300';
     badgeLabel = 'Khá';
-  } else if (record.totalScore < 9.0) {
+  } else if (scorePercent + eps < 90) {
     badgeColor = 'bg-blue-100 text-blue-800 border-blue-300';
     badgeLabel = 'Giỏi';
   }
 
   const handleGenerateAiFeedback = async () => {
     setIsLoadingAi(true);
-    const incorrectP1 = (record.breakdownP1 || [])
-      .filter(q => !q.isCorrect)
-      .map(q => ({ part: 'Phần I', question: q.question, chosen: q.chosen, correct: q.correct }));
-    const incorrectP2 = (record.breakdownP2 || [])
-      .filter(q => q.correctCount < 4)
-      .map(q => ({
-        part: 'Phần II',
-        question: q.question,
-        wrongSubs: ['a', 'b', 'c', 'd']
-          .filter(s => q.subDetails?.[s] && !q.subDetails[s].isCorrect)
-          .map(s => `${s}:${q.subDetails[s].chosen}->${q.subDetails[s].correct}`)
-      }));
-    const incorrectP3 = (record.breakdownP3 || [])
-      .filter(q => !q.isCorrect)
-      .map(q => ({ part: 'Phần III', question: `Cặp ${q.item}`, chosen: q.chosen, correct: q.correct }));
-    const incorrectP4 = (record.breakdownP4 || [])
-      .filter(q => !q.isCorrect)
-      .map(q => ({ part: 'Phần IV', question: q.question, chosen: q.studentText, correct: q.correctText }));
+    try {
+      const incorrectP1 = (record.breakdownP1 || [])
+        .filter(q => !q.isCorrect)
+        .map(q => ({ part: 'Phần I', question: q.question, chosen: q.chosen, correct: q.correct }));
+      const incorrectP2 = (record.breakdownP2 || [])
+        .filter(q => q.correctCount < 4)
+        .map(q => ({
+          part: 'Phần II',
+          question: q.question,
+          wrongSubs: ['a', 'b', 'c', 'd']
+            .filter(s => q.subDetails?.[s] && !q.subDetails[s].isCorrect)
+            .map(s => `${s}:${q.subDetails[s].chosen}->${q.subDetails[s].correct}`)
+        }));
+      const incorrectP3 = (record.breakdownP3 || [])
+        .filter(q => !q.isCorrect)
+        .map(q => ({ part: 'Phần III', question: `Cặp ${q.item}`, chosen: q.chosen, correct: q.correct }));
+      const incorrectP4 = (record.breakdownP4 || [])
+        .filter(q => !q.isCorrect)
+        .map(q => ({ part: 'Phần IV', question: q.question, chosen: q.studentText, correct: q.correctText }));
 
-    const incorrect = [...incorrectP1, ...incorrectP2, ...incorrectP3, ...incorrectP4];
-    const result = await fetchIndividualStudentFeedback(
-      record.studentName,
-      record.className,
-      record.totalScore,
-      record.examCode,
-      incorrect
-    );
-    if (result) {
+      const incorrect = [...incorrectP1, ...incorrectP2, ...incorrectP3, ...incorrectP4];
+      const result = await fetchIndividualStudentFeedback(
+        record.studentName,
+        record.className,
+        record.totalScore,
+        record.examCode,
+        incorrect,
+        maxScore
+      );
       setAiFeedback(result);
       onSaveRecord?.({
         ...record,
@@ -100,8 +115,11 @@ export const StudentScorecardModal: React.FC<StudentScorecardModalProps> = ({
         isVi ? 'Đã tạo và lưu nhận xét AI vào phiếu điểm học sinh.' : 'AI feedback generated and saved.',
         'success'
       );
+    } catch (err: any) {
+      appAlert(err?.message || (isVi ? 'Không thể tạo nhận xét từ Gemini AI.' : 'Failed to generate AI feedback.'), 'error');
+    } finally {
+      setIsLoadingAi(false);
     }
-    setIsLoadingAi(false);
   };
 
   const handleSaveToDrive = async () => {
@@ -157,7 +175,7 @@ export const StudentScorecardModal: React.FC<StudentScorecardModalProps> = ({
   <p><strong>Họ và tên:</strong> ${esc(record.studentName)} | <strong>SBD:</strong> ${esc(record.studentId || '------')} | <strong>Lớp:</strong> ${esc(record.className)} | <strong>Mã đề:</strong> ${esc(record.examCode)}</p>
   <div class="score-box">
     <div>TỔNG ĐIỂM</div>
-    <div class="score-num">${record.totalScore.toFixed(2)} / 10</div>
+    <div class="score-num">${record.totalScore.toFixed(2)} / ${maxScoreLabel}</div>
     <div>(Phần I: ${p1ScoreText} • Phần II: ${p2ScoreText} • Phần III: ${p3ScoreText} • Phần IV: ${p4ScoreText})</div>
   </div>
   <h4>CHI TIẾT CÂU TRẢ LỜI</h4>
@@ -305,7 +323,7 @@ export const StudentScorecardModal: React.FC<StudentScorecardModalProps> = ({
               <span className="text-[11px] uppercase tracking-wider text-indigo-200 font-semibold block">TỔNG ĐIỂM BÀI THI</span>
               <div className="text-3xl sm:text-4xl font-black text-emerald-400">
                 {record.totalScore.toFixed(2)}
-                <span className="text-sm font-normal text-indigo-200"> / 10đ</span>
+                <span className="text-sm font-normal text-indigo-200"> / {maxScoreLabel}đ</span>
               </div>
               <div className="text-[11px] text-indigo-200 flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 tabular-nums">
                 <span>Phần I: <strong className="text-white">{p1ScoreText}</strong></span>
@@ -318,6 +336,61 @@ export const StudentScorecardModal: React.FC<StudentScorecardModalProps> = ({
               </div>
             </div>
           </div>
+
+          {/* GRADED EXAM SHEET PREVIEW (LAZY-HYDRATED FROM DRIVE IF NEEDED) */}
+          {(record.annotatedImgData || isHydratingImage || record.driveFileId) && (
+            <div className="border border-slate-200 rounded-xl overflow-hidden bg-slate-50/70">
+              <div className="print-hide px-3 py-2 bg-slate-100/80 border-b border-slate-200 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 font-bold text-slate-700 text-[11px]">
+                  <ImageIcon className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                  <span>{isVi ? 'Ảnh Minh Chứng Bài Làm Đã Chấm' : 'Graded Answer Sheet'}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowAnnotatedImage(prev => !prev)}
+                  className="px-2 py-1 text-[11px] font-bold text-indigo-700 hover:bg-indigo-50 rounded-lg transition"
+                >
+                  {showAnnotatedImage ? (isVi ? 'Thu gọn' : 'Hide') : (isVi ? 'Xem ảnh' : 'Show')}
+                </button>
+              </div>
+              {showAnnotatedImage && (
+                <div className="p-2.5 sm:p-3 bg-slate-900/95 flex items-center justify-center min-h-[140px]">
+                  {record.annotatedImgData ? (
+                    <img
+                      src={record.annotatedImgData}
+                      alt={isVi ? 'Ảnh bài làm đã chấm' : 'Graded answer sheet'}
+                      className="max-w-full h-auto max-h-[320px] sm:max-h-[400px] object-contain rounded"
+                    />
+                  ) : isHydratingImage ? (
+                    <div className="text-center text-slate-200 text-xs space-y-2 py-6">
+                      <RefreshCw className="w-5 h-5 animate-spin text-indigo-400 mx-auto" />
+                      <div className="font-bold">
+                        {isVi ? 'Đang tải ảnh bài làm từ Google Drive...' : 'Loading exam sheet from Google Drive...'}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="text-center text-slate-300 text-xs space-y-2 py-4 max-w-sm">
+                      <div className="text-amber-300 font-semibold">
+                        {isVi
+                          ? 'Chưa tải được ảnh bài làm từ Google Drive (có thể cần kết nối Drive).'
+                          : 'Could not load sheet image from Google Drive.'}
+                      </div>
+                      {onRetryHydrateImage && (
+                        <button
+                          type="button"
+                          onClick={onRetryHydrateImage}
+                          className="min-h-[36px] px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-lg inline-flex items-center gap-1.5 transition"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          <span>{isVi ? 'Tải ảnh từ Google Drive' : 'Load from Drive'}</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* QUESTION BREAKDOWN TABLE */}
           <div className="space-y-3">

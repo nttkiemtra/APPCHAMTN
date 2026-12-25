@@ -51,6 +51,12 @@ import {
 import { appAlert, appToast } from '../services/dialogService';
 import { SessionScoringBar } from './SessionScoringBar';
 import { TemplateCalibratorCanvas } from './TemplateCalibratorCanvas';
+import { downloadSampleAnswerKeyExcel } from '../services/answerKeyImport';
+import {
+  TEMPLATE_OVERRIDE_LIMITS,
+  TemplateOverride
+} from '../services/templateOverrideService';
+import { formatTemplateRangeSummary } from '../services/questionNumbering';
 
 interface TemplatesTabProps {
   language: Language;
@@ -68,6 +74,16 @@ interface TemplatesTabProps {
   ) => void;
   onCreateTemplate: (template: ExamTemplate) => void;
   onUpdateTemplate?: (template: ExamTemplate) => void;
+  isSuperAdmin?: boolean;
+  templateOverrides?: Record<string, TemplateOverride>;
+  onSaveTemplateOverride?: (params: {
+    id: string;
+    name: string;
+    gradeLevel: string;
+    badge: string;
+    description: string;
+  }) => Promise<void>;
+  onResetTemplateOverride?: (templateId: string) => Promise<void>;
 }
 
 export const TemplatesTab: React.FC<TemplatesTabProps> = ({
@@ -81,7 +97,11 @@ export const TemplatesTab: React.FC<TemplatesTabProps> = ({
   onApplyTemplate,
   onUpdateSessionScoring,
   onCreateTemplate,
-  onUpdateTemplate
+  onUpdateTemplate,
+  isSuperAdmin = false,
+  templateOverrides = {},
+  onSaveTemplateOverride,
+  onResetTemplateOverride
 }) => {
   const isVi = language === 'vi';
   const baseActiveTemplate = templates.find(t => t.id === activeTemplateId) || templates[0];
@@ -103,6 +123,12 @@ export const TemplatesTab: React.FC<TemplatesTabProps> = ({
   const [previewTemplate, setPreviewTemplate] = useState<ExamTemplate | null>(null);
   const [isNewModalOpen, setIsNewModalOpen] = useState(false);
   const [isLearnModalOpen, setIsLearnModalOpen] = useState(false);
+  const [editingMetaTemplate, setEditingMetaTemplate] = useState<ExamTemplate | null>(null);
+  const [metaName, setMetaName] = useState('');
+  const [metaGrade, setMetaGrade] = useState('');
+  const [metaBadge, setMetaBadge] = useState('');
+  const [metaDescription, setMetaDescription] = useState('');
+  const [isSavingMeta, setIsSavingMeta] = useState(false);
 
   // Learn / Upload & Interactive Coordinate Calibration Form State
   const fileUploadInputRef = useRef<HTMLInputElement>(null);
@@ -1162,6 +1188,21 @@ export const TemplatesTab: React.FC<TemplatesTabProps> = ({
                     <Download className="w-3.5 h-3.5 shrink-0" />
                     <span>Tải Ảnh</span>
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const sessionKeysForTmpl =
+                        activeSession?.answerKeysByTemplate?.[tmpl.id] ||
+                        (activeSession?.templateId === tmpl.id ? activeSession?.answerKeys : undefined);
+                      const codes = sessionKeysForTmpl ? Object.keys(sessionKeysForTmpl) : ['101', '102', '103'];
+                      void downloadSampleAnswerKeyExcel(displayTmpl, codes, sessionKeysForTmpl);
+                    }}
+                    className="min-h-[42px] sm:min-h-[32px] px-2.5 py-1.5 bg-sky-50 hover:bg-sky-100 text-sky-800 font-bold rounded-xl sm:rounded-lg text-xs transition flex items-center justify-center gap-1.5 border border-sky-200"
+                    title={`Tải file Excel đáp án mẫu có màu & kẻ khung đúng cấu trúc "${tmpl.name}"`}
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />
+                    <span>Đ/A Mẫu</span>
+                  </button>
                   {!tmpl.isPreset && onUpdateTemplate && (
                     <button
                       onClick={() => handleOpenEditCustomTemplate(tmpl)}
@@ -1170,6 +1211,23 @@ export const TemplatesTab: React.FC<TemplatesTabProps> = ({
                     >
                       <Crosshair className="w-3.5 h-3.5 shrink-0" />
                       <span>Căn Tọa Độ</span>
+                    </button>
+                  )}
+                  {isSuperAdmin && onSaveTemplateOverride && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingMetaTemplate(tmpl);
+                        setMetaName(tmpl.name || '');
+                        setMetaGrade(tmpl.gradeLevel || '');
+                        setMetaBadge(tmpl.badge || '');
+                        setMetaDescription(tmpl.description || '');
+                      }}
+                      className="min-h-[42px] sm:min-h-[32px] px-2.5 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 font-bold rounded-xl sm:rounded-lg text-xs transition flex items-center justify-center gap-1.5 border border-amber-300"
+                      title="Chỉ Super Admin (nttkiemtra@gmail.com): sửa tên và thông tin hiển thị của mẫu phiếu cho toàn hệ thống"
+                    >
+                      <PencilLine className="w-3.5 h-3.5 shrink-0" />
+                      <span>Sửa tên &amp; TT</span>
                     </button>
                   )}
                 </div>
@@ -1915,6 +1973,168 @@ export const TemplatesTab: React.FC<TemplatesTabProps> = ({
                 >
                   <Check className="w-4 h-4 text-emerald-300 shrink-0" />
                   <span>{editingTemplateId ? 'Lưu Tọa Độ Đã Chỉnh' : 'Lưu Mẫu & Tọa Độ Chấm'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: SUPER ADMIN EDIT TEMPLATE NAME & INFO */}
+      {editingMetaTemplate && isSuperAdmin && onSaveTemplateOverride && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
+          <div className="bg-white rounded-2xl shadow-2xl max-w-lg w-full max-h-[92dvh] overflow-hidden flex flex-col border border-slate-200">
+            <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 bg-amber-50/70 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <PencilLine className="w-4 h-4 text-amber-700 shrink-0" />
+                  <h3 className="text-sm sm:text-base font-bold text-slate-900 truncate">
+                    Sửa Tên &amp; Thông Tin Mẫu Phiếu
+                  </h3>
+                </div>
+                <p className="text-[11px] text-amber-800 mt-0.5">
+                  Quyền Super Admin • Đồng bộ toàn bộ giáo viên trên Cloud
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingMetaTemplate(null)}
+                className="w-9 h-9 flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-200/70 shrink-0"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="p-4 sm:p-5 space-y-3 text-xs overflow-y-auto">
+              <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-[11px] text-slate-600">
+                <div>
+                  <strong>Mã mẫu (ID):</strong>{' '}
+                  <code className="bg-white px-1.5 py-0.5 rounded border border-slate-200 font-mono">
+                    {editingMetaTemplate.id}
+                  </code>
+                </div>
+                <div className="mt-1">
+                  <strong>Thứ tự câu:</strong> {formatTemplateRangeSummary(editingMetaTemplate)}
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">
+                  Tên mẫu phiếu <span className="text-rose-500">*</span>
+                </label>
+                <input
+                  type="text"
+                  maxLength={TEMPLATE_OVERRIDE_LIMITS.nameMax}
+                  value={metaName}
+                  onChange={e => setMetaName(e.target.value)}
+                  className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-slate-300 text-slate-900 font-semibold focus:outline-none focus:ring-2 focus:ring-amber-500"
+                  placeholder="Ví dụ: Phiếu chuẩn HK1 (12 TN, 2 ĐS, 1 GN, 1 ĐK)"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Nhãn / Badge</label>
+                  <input
+                    type="text"
+                    maxLength={TEMPLATE_OVERRIDE_LIMITS.badgeMax}
+                    value={metaBadge}
+                    onChange={e => setMetaBadge(e.target.value)}
+                    className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-slate-300 text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                    placeholder="Ví dụ: Chuẩn Trường"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Khối lớp / Phạm vi</label>
+                  <input
+                    type="text"
+                    maxLength={TEMPLATE_OVERRIDE_LIMITS.gradeLevelMax}
+                    value={metaGrade}
+                    onChange={e => setMetaGrade(e.target.value)}
+                    className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-slate-300 text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                    placeholder="Ví dụ: Khối 6, 7, 8, 9"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Mô tả chi tiết</label>
+                <textarea
+                  rows={3}
+                  maxLength={TEMPLATE_OVERRIDE_LIMITS.descriptionMax}
+                  value={metaDescription}
+                  onChange={e => setMetaDescription(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                  placeholder="Ghi chú hướng dẫn sử dụng mẫu phiếu..."
+                />
+                <div className="text-[10px] text-slate-400 text-right mt-0.5 tabular-nums">
+                  {metaDescription.length}/{TEMPLATE_OVERRIDE_LIMITS.descriptionMax}
+                </div>
+              </div>
+            </div>
+
+            <div className="px-4 sm:px-5 py-3 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                {editingMetaTemplate.isPreset &&
+                  templateOverrides[editingMetaTemplate.id] &&
+                  onResetTemplateOverride && (
+                    <button
+                      type="button"
+                      disabled={isSavingMeta}
+                      onClick={async () => {
+                        setIsSavingMeta(true);
+                        try {
+                          await onResetTemplateOverride(editingMetaTemplate.id);
+                          setEditingMetaTemplate(null);
+                          appToast('Đã khôi phục tên và thông tin gốc của mẫu phiếu.', 'info');
+                        } catch (err: any) {
+                          appAlert(err?.message || 'Không thể khôi phục mẫu phiếu.', 'error');
+                        } finally {
+                          setIsSavingMeta(false);
+                        }
+                      }}
+                      className="min-h-[38px] px-3 py-1.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 rounded-xl text-xs font-semibold inline-flex items-center gap-1"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>Khôi phục gốc</span>
+                    </button>
+                  )}
+              </div>
+
+              <div className="flex items-center gap-2 ml-auto">
+                <button
+                  type="button"
+                  disabled={isSavingMeta}
+                  onClick={() => setEditingMetaTemplate(null)}
+                  className="min-h-[38px] px-3.5 py-1.5 bg-slate-200 hover:bg-slate-300 text-slate-700 text-xs font-semibold rounded-xl"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="button"
+                  disabled={isSavingMeta || !metaName.trim()}
+                  onClick={async () => {
+                    setIsSavingMeta(true);
+                    try {
+                      await onSaveTemplateOverride({
+                        id: editingMetaTemplate.id,
+                        name: metaName.trim(),
+                        gradeLevel: metaGrade.trim(),
+                        badge: metaBadge.trim(),
+                        description: metaDescription.trim()
+                      });
+                      setEditingMetaTemplate(null);
+                      appToast('Đã lưu & đồng bộ tên/thông tin mẫu phiếu cho toàn hệ thống!', 'success');
+                    } catch (err: any) {
+                      appAlert(err?.message || 'Không thể lưu thay đổi mẫu phiếu.', 'error');
+                    } finally {
+                      setIsSavingMeta(false);
+                    }
+                  }}
+                  className="min-h-[38px] px-4 py-1.5 bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-xs font-bold rounded-xl shadow-sm inline-flex items-center gap-1.5"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  <span>{isSavingMeta ? 'Đang lưu...' : 'Lưu & Đồng Bộ'}</span>
                 </button>
               </div>
             </div>

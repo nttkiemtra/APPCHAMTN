@@ -86,9 +86,24 @@ function normalizeRecord(raw: any, fallbackSession: ExamSession): GradedRecord {
   };
 }
 
+function toAsciiSlug(value: string): string {
+  return (value || 'item')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, m => (m === 'đ' ? 'd' : 'D'))
+    .trim()
+    .replace(/[\\/:*?"<>|]/g, '_')
+    .replace(/\s+/g, '_');
+}
+
+function formatScoreForFile(score: number): string {
+  const num = Number.isFinite(score) ? score : 0;
+  return num.toFixed(2).replace(/\.?0+$/, '').replace('.', ',');
+}
+
 /**
  * Exports target records + annotated exam images + CSV + full omr_data.json inside a single ZIP file,
- * enabling lossless re-import later for viewing and re-grading (phúc khảo).
+ * automatically grouped into per-class folders with descriptive SBD/name/code/score filenames.
  */
 export async function exportResultsZip(
   targetRecords: GradedRecord[],
@@ -98,27 +113,63 @@ export async function exportResultsZip(
   const zip = new JSZip();
   const cleanSession = sanitizeFilePart(activeSession.name || 'Dot_Cham');
   const cleanClass = sanitizeFilePart(activeSession.className || 'Cac_Lop');
-  const folderName = `${cleanSession}_Lop_${cleanClass}`;
-  const folder = zip.folder(folderName);
+  const rootFolderName = `${cleanSession}_${cleanClass}`;
+  const rootFolder = zip.folder(rootFolderName);
 
-  const exportedRecords: ExportedRecordPayload[] = targetRecords.map((rec, idx) => {
-    const recClass = sanitizeFilePart(rec.className);
-    const cleanName = sanitizeFilePart(rec.studentName);
-    const shortId = sanitizeFilePart(rec.id.slice(-6));
-    const fileName = `${String(idx + 1).padStart(2, '0')}_${recClass}_${cleanName}_Ma${rec.examCode}_${shortId}.jpg`;
-
-    if (rec.annotatedImgData && rec.annotatedImgData.startsWith('data:image/')) {
-      const base64Data = rec.annotatedImgData.replace(/^data:image\/(png|jpeg|jpg|webp);base64,/, '');
-      folder?.file(fileName, base64Data, { base64: true });
-      const { annotatedImgData: _omit, ...withoutImg } = rec;
-      return {
-        ...withoutImg,
-        zipImagePath: `${folderName}/${fileName}`
-      };
-    }
-
-    return { ...rec };
+  // Group records by class for clean subfolder organization
+  const byClass = new Map<string, GradedRecord[]>();
+  targetRecords.forEach(rec => {
+    const clsKey = (rec.className || 'Chua_Ro_Lop').trim() || 'Chua_Ro_Lop';
+    const arr = byClass.get(clsKey) || [];
+    arr.push(rec);
+    byClass.set(clsKey, arr);
   });
+
+  const usedPaths = new Set<string>();
+  const exportedRecords: ExportedRecordPayload[] = [];
+  const multipleClasses = byClass.size > 1;
+
+  const sortedClasses = Array.from(byClass.keys()).sort((a, b) => a.localeCompare(b, 'vi'));
+  for (const clsName of sortedClasses) {
+    const clsRecords = byClass.get(clsName) || [];
+    const safeClsFolder = `Lop_${sanitizeFilePart(clsName)}`;
+    const clsFolder = rootFolder?.folder(safeClsFolder);
+
+    clsRecords.forEach((rec, idxInClass) => {
+      const cleanSbd = (rec.studentId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
+      const prefix = cleanSbd ? `${cleanSbd}_` : `${String(idxInClass + 1).padStart(2, '0')}_`;
+      const cleanName = toAsciiSlug(rec.studentName || 'HocSinh');
+      const cleanCode = sanitizeFilePart(rec.examCode || '---');
+      const scoreTag =
+        rec.gradingStatus === 'error' ? 'LOI' : `${formatScoreForFile(rec.totalScore)}d`;
+
+      const baseFileName = `${prefix}${cleanName}_Ma${cleanCode}_${scoreTag}`;
+      let candidateName = `${baseFileName}.jpg`;
+      let dedup = 2;
+      while (usedPaths.has(`${safeClsFolder}/${candidateName}`)) {
+        candidateName = `${baseFileName}_${dedup}.jpg`;
+        dedup++;
+      }
+      usedPaths.add(`${safeClsFolder}/${candidateName}`);
+
+      if (rec.annotatedImgData && rec.annotatedImgData.startsWith('data:image/')) {
+        const base64Data = rec.annotatedImgData.replace(/^data:image\/(png|jpeg|jpg|webp);base64,/, '');
+        clsFolder?.file(candidateName, base64Data, { base64: true });
+        const { annotatedImgData: _omit, ...withoutImg } = rec;
+        exportedRecords.push({
+          ...withoutImg,
+          zipImagePath: `${rootFolderName}/${safeClsFolder}/${candidateName}`
+        });
+      } else {
+        exportedRecords.push({ ...rec });
+      }
+    });
+
+    if (multipleClasses) {
+      const clsCsv = generateLmsCsv(clsRecords, 'standard');
+      clsFolder?.file(`BangDiem_${safeClsFolder}.csv`, clsCsv);
+    }
+  }
 
   const usedSessionIds = new Set(targetRecords.map(r => r.sessionId));
   const relevantSessions = sessions.filter(s => usedSessionIds.has(s.id));
@@ -130,16 +181,16 @@ export async function exportResultsZip(
     sessions: relevantSessions.length > 0 ? relevantSessions : [activeSession],
     records: exportedRecords
   };
-  folder?.file('omr_data.json', JSON.stringify(metadataPayload, null, 2));
+  rootFolder?.file('omr_data.json', JSON.stringify(metadataPayload, null, 2));
 
   const csvContent = generateLmsCsv(targetRecords, 'standard');
-  folder?.file(`BangDiem_${cleanSession}_Lop_${cleanClass}.csv`, csvContent);
+  rootFolder?.file(`BangDiem_${cleanSession}_${cleanClass}.csv`, csvContent);
 
   const blobContent = await zip.generateAsync({ type: 'blob' });
   const url = URL.createObjectURL(blobContent);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `Bai_Cham_${cleanSession}_Lop_${cleanClass}_${Date.now()}.zip`;
+  a.download = `Bai_Cham_${cleanSession}_${cleanClass}_${Date.now()}.zip`;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);

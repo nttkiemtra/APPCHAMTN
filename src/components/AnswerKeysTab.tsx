@@ -10,10 +10,19 @@ import {
   Pencil,
   Trash2,
   FileSpreadsheet,
-  Lock
+  Lock,
+  Upload,
+  Camera,
+  Download,
+  FileText,
+  Loader2
 } from 'lucide-react';
 import { AnswerKeyData, ExamSession, ExamTemplate, Language, SessionScoringConfig } from '../types';
-import { parseAnswerKeyFromRawText } from '../services/gemini';
+import { parseAnswerKeyFromImage, parseAnswerKeyFromRawText } from '../services/gemini';
+import {
+  downloadSampleAnswerKeyExcel,
+  parseAnswerKeySpreadsheet
+} from '../services/answerKeyImport';
 import {
   createDefaultFirstOptionKey,
   createInitialSessionAnswerKeys,
@@ -24,6 +33,11 @@ import {
 } from '../services/omr';
 import { appAlert, appConfirm, appToast } from '../services/dialogService';
 import { SessionScoringBar } from './SessionScoringBar';
+import {
+  getP2DisplayQuestionNumber,
+  getP4DisplayInfo,
+  getTemplateQuestionPlan
+} from '../services/questionNumbering';
 
 interface AnswerKeysTabProps {
   language: Language;
@@ -106,8 +120,16 @@ export const AnswerKeysTab: React.FC<AnswerKeysTabProps> = ({
   const [renameCodeDraft, setRenameCodeDraft] = useState('');
   const [copySourceSessionId, setCopySourceSessionId] = useState('');
   const [isAiModalOpen, setIsAiModalOpen] = useState(false);
+  const [importMode, setImportMode] = useState<'excel' | 'image' | 'text'>('excel');
   const [aiRawText, setAiRawText] = useState('');
   const [isAiParsing, setIsAiParsing] = useState(false);
+  const [isExcelParsing, setIsExcelParsing] = useState(false);
+  const [keyImageDataUrl, setKeyImageDataUrl] = useState<string>('');
+  const [keyImageName, setKeyImageName] = useState<string>('');
+  const [useDetectedCode, setUseDetectedCode] = useState<boolean>(true);
+  const [isImageParsing, setIsImageParsing] = useState(false);
+  const excelInputRef = React.useRef<HTMLInputElement>(null);
+  const keyImageInputRef = React.useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     const keysForTemplate =
@@ -298,20 +320,20 @@ export const AnswerKeysTab: React.FC<AnswerKeysTabProps> = ({
   const handleRunAiKeyParser = async () => {
     if (!aiRawText.trim()) return;
     setIsAiParsing(true);
-    const p4ModeArg =
-      sessionTemplate.p4Mode === 'bubbles' ||
-      Boolean(sessionTemplate.learnedConfig?.p4BubbleCoords?.length)
-        ? 'bubbles'
-        : 'text';
-    const parsed = await parseAnswerKeyFromRawText(
-      aiRawText,
-      sessionTemplate.p1Count,
-      sessionTemplate.p2Count,
-      sessionTemplate.p3Count || 0,
-      sessionTemplate.p4Count || 0,
-      p4ModeArg
-    );
-    if (parsed) {
+    try {
+      const p4ModeArg =
+        sessionTemplate.p4Mode === 'bubbles' ||
+        Boolean(sessionTemplate.learnedConfig?.p4BubbleCoords?.length)
+          ? 'bubbles'
+          : 'text';
+      const parsed = await parseAnswerKeyFromRawText(
+        aiRawText,
+        sessionTemplate.p1Count,
+        sessionTemplate.p2Count,
+        sessionTemplate.p3Count || 0,
+        sessionTemplate.p4Count || 0,
+        p4ModeArg
+      );
       const updated = cloneKeys();
       if (!updated[selectedCode]) {
         updated[selectedCode] = createDefaultFirstOptionKey(sessionTemplate);
@@ -337,8 +359,156 @@ export const AnswerKeysTab: React.FC<AnswerKeysTabProps> = ({
           : 'Parsed keys successfully with Gemini AI!',
         'success'
       );
+    } catch (err: any) {
+      appAlert(
+        err?.message || (isVi ? 'Không thể trích xuất đáp án bằng Gemini AI.' : 'Failed to parse answer key with Gemini AI.'),
+        'error'
+      );
+    } finally {
+      setIsAiParsing(false);
     }
-    setIsAiParsing(false);
+  };
+
+  const compressAnswerKeyImage = (file: File): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('Không đọc được tệp ảnh.'));
+      reader.onload = () => {
+        const rawUrl = String(reader.result || '');
+        const img = new Image();
+        img.onerror = () => resolve(rawUrl);
+        img.onload = () => {
+          const maxDim = 1800;
+          let { width, height } = img;
+          if (width <= maxDim && height <= maxDim && rawUrl.length < 2_500_000) {
+            resolve(rawUrl);
+            return;
+          }
+          const scale = Math.min(1, maxDim / Math.max(width, height));
+          width = Math.max(1, Math.round(width * scale));
+          height = Math.max(1, Math.round(height * scale));
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            resolve(rawUrl);
+            return;
+          }
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, width, height);
+          ctx.drawImage(img, 0, 0, width, height);
+          resolve(canvas.toDataURL('image/jpeg', 0.86));
+        };
+        img.src = rawUrl;
+      };
+      reader.readAsDataURL(file);
+    });
+
+  const handleExcelAnswerKeyUpload = async (file: File | null) => {
+    if (!file) return;
+    setIsExcelParsing(true);
+    try {
+      const parsed = await parseAnswerKeySpreadsheet(file, sessionTemplate);
+      const updated = cloneKeys();
+      const importedCodes = Object.keys(parsed.keys).sort((a, b) => a.localeCompare(b, 'vi'));
+      for (const code of importedCodes) {
+        const src = parsed.keys[code];
+        const base = updated[code] || createDefaultFirstOptionKey(sessionTemplate, currentScoring);
+        updated[code] = {
+          p1: { ...base.p1, ...src.p1 },
+          p2: { ...base.p2, ...src.p2 },
+          ...(src.p3 || base.p3 ? { p3: { ...(base.p3 || {}), ...(src.p3 || {}) } } : {}),
+          ...(src.p4 || base.p4 ? { p4: { ...(base.p4 || {}), ...(src.p4 || {}) } } : {}),
+        };
+      }
+      commitKeys(updated, true, importedCodes[0]);
+      if (importedCodes.length > 0) setSelectedCode(importedCodes[0]);
+      setIsAiModalOpen(false);
+      appToast(
+        isVi
+          ? `Đã nhập ${parsed.codeCount} mã đề (${importedCodes.join(', ')}) với ${parsed.entryCount} đáp án từ Excel!`
+          : `Imported ${parsed.codeCount} exam codes (${parsed.entryCount} entries)!`,
+        'success'
+      );
+    } catch (err: any) {
+      appAlert(
+        err?.message || (isVi ? 'Không đọc được tệp đáp án Excel/CSV.' : 'Failed to parse Excel/CSV answer key.'),
+        'error'
+      );
+    } finally {
+      setIsExcelParsing(false);
+      if (excelInputRef.current) excelInputRef.current.value = '';
+    }
+  };
+
+  const handlePickKeyImage = async (file: File | null) => {
+    if (!file) return;
+    try {
+      const compressed = await compressAnswerKeyImage(file);
+      setKeyImageDataUrl(compressed);
+      setKeyImageName(file.name);
+    } catch (err: any) {
+      appAlert(err?.message || 'Không tải được ảnh đáp án.', 'error');
+    } finally {
+      if (keyImageInputRef.current) keyImageInputRef.current.value = '';
+    }
+  };
+
+  const handleRunImageKeyParser = async () => {
+    if (!keyImageDataUrl) return;
+    setIsImageParsing(true);
+    try {
+      const p4ModeArg =
+        sessionTemplate.p4Mode === 'bubbles' ||
+        Boolean(sessionTemplate.learnedConfig?.p4BubbleCoords?.length)
+          ? 'bubbles'
+          : 'text';
+      const { keys: parsed, detectedExamCode } = await parseAnswerKeyFromImage(
+        keyImageDataUrl,
+        sessionTemplate.p1Count,
+        sessionTemplate.p2Count,
+        sessionTemplate.p3Count || 0,
+        sessionTemplate.p4Count || 0,
+        p4ModeArg
+      );
+      const targetCode =
+        useDetectedCode && detectedExamCode ? detectedExamCode : selectedCode;
+      const updated = cloneKeys();
+      if (!updated[targetCode]) {
+        updated[targetCode] = createDefaultFirstOptionKey(sessionTemplate, currentScoring);
+      }
+      if (parsed.p1 && Object.keys(parsed.p1).length > 0) {
+        updated[targetCode].p1 = { ...updated[targetCode].p1, ...parsed.p1 };
+      }
+      if (parsed.p2 && Object.keys(parsed.p2).length > 0) {
+        updated[targetCode].p2 = { ...updated[targetCode].p2, ...parsed.p2 };
+      }
+      if (parsed.p3 && Object.keys(parsed.p3).length > 0) {
+        updated[targetCode].p3 = { ...(updated[targetCode].p3 || {}), ...parsed.p3 };
+      }
+      if (parsed.p4 && Object.keys(parsed.p4).length > 0) {
+        updated[targetCode].p4 = { ...(updated[targetCode].p4 || {}), ...parsed.p4 };
+      }
+      commitKeys(updated, true, targetCode);
+      setSelectedCode(targetCode);
+      setIsAiModalOpen(false);
+      setKeyImageDataUrl('');
+      setKeyImageName('');
+      appToast(
+        isVi
+          ? `Đã đọc ảnh đáp án và nạp vào Mã đề ${targetCode}! Hãy rà nhanh lại các câu trước khi chấm.`
+          : `Parsed answer key photo into code ${targetCode}!`,
+        'success'
+      );
+    } catch (err: any) {
+      appAlert(
+        err?.message || (isVi ? 'Không đọc được đáp án từ ảnh chụp.' : 'Failed to parse answer key image.'),
+        'error'
+      );
+    } finally {
+      setIsImageParsing(false);
+    }
   };
 
   const handleResetSessionToDefaults = async () => {
@@ -507,21 +677,37 @@ export const AnswerKeysTab: React.FC<AnswerKeysTabProps> = ({
 
         <div className="grid grid-cols-2 sm:flex items-center gap-2 sm:flex-wrap w-full sm:w-auto">
           <button
-            onClick={() => setIsAiModalOpen(true)}
+            type="button"
+            onClick={() => void downloadSampleAnswerKeyExcel(sessionTemplate, examCodes, sessionAnswerKeys)}
+            className="min-h-[42px] sm:min-h-[36px] px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 rounded-xl sm:rounded-lg text-xs font-bold transition flex items-center justify-center gap-1.5"
+            title={`Tải file Excel đáp án mẫu có màu & kẻ khung đúng cấu trúc "${sessionTemplate.name}"`}
+          >
+            <Download className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+            <span className="sm:hidden">{isVi ? 'Excel mẫu' : 'Sample'}</span>
+            <span className="hidden sm:inline">{isVi ? 'Tải Excel mẫu' : 'Sample Excel'}</span>
+          </button>
+
+          <button
+            onClick={() => {
+              setImportMode('excel');
+              setIsAiModalOpen(true);
+            }}
             className="min-h-[42px] sm:min-h-[36px] px-3 py-1.5 bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-700 hover:to-indigo-700 text-white rounded-xl sm:rounded-lg text-xs font-bold transition flex items-center justify-center gap-1.5 shadow-sm"
           >
-            <Sparkles className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-            <span>{isVi ? 'Nhận Diện AI' : 'AI Key Parse'}</span>
+            <Upload className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+            <span className="sm:hidden">{isVi ? 'Nhập nhanh' : 'Import'}</span>
+            <span className="hidden sm:inline">{isVi ? 'Nhập Excel / Ảnh / AI' : 'Excel / Photo / AI'}</span>
           </button>
 
           <button
             type="button"
             onClick={handleResetSessionToDefaults}
-            className="min-h-[42px] sm:min-h-[36px] px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded-xl sm:rounded-lg text-xs font-semibold transition flex items-center justify-center gap-1.5"
+            className="col-span-2 sm:col-span-1 min-h-[42px] sm:min-h-[36px] px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded-xl sm:rounded-lg text-xs font-semibold transition flex items-center justify-center gap-1.5"
             title="Đặt lại toàn bộ đáp án của đợt & mẫu này về 3 mã mặc định A / Đ"
           >
             <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-            <span>{isVi ? 'Đặt về 3 mã A/Đ' : 'Reset 3 Codes A/Đ'}</span>
+            <span className="sm:hidden">{isVi ? 'Đặt lại A/Đ' : 'Reset'}</span>
+            <span className="hidden sm:inline">{isVi ? 'Đặt về 3 mã A/Đ' : 'Reset 3 Codes A/Đ'}</span>
           </button>
         </div>
       </div>
@@ -937,7 +1123,8 @@ export const AnswerKeysTab: React.FC<AnswerKeysTabProps> = ({
                     title={`Đổi số/tên mã đề ${selectedCode}`}
                   >
                     <Pencil className="w-3 h-3 shrink-0" />
-                    <span>Sửa mã {selectedCode}</span>
+                    <span className="sm:hidden">Sửa mã</span>
+                    <span className="hidden sm:inline">Sửa mã {selectedCode}</span>
                   </button>
 
                   <button
@@ -952,7 +1139,8 @@ export const AnswerKeysTab: React.FC<AnswerKeysTabProps> = ({
                     }
                   >
                     <Trash2 className="w-3 h-3 shrink-0" />
-                    <span>Xóa mã {selectedCode}</span>
+                    <span className="sm:hidden">Xóa mã</span>
+                    <span className="hidden sm:inline">Xóa mã {selectedCode}</span>
                   </button>
                 </div>
               )}
@@ -1071,7 +1259,7 @@ export const AnswerKeysTab: React.FC<AnswerKeysTabProps> = ({
         <div className="pt-4 border-t border-slate-200 space-y-3">
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-bold text-slate-800 flex items-center gap-2">
-              <span className="w-6 h-6 rounded-lg bg-indigo-100 text-indigo-700 text-xs flex items-center justify-center font-bold">
+              <span className="w-6 h-6 rounded-lg bg-emerald-100 text-emerald-800 text-xs flex items-center justify-center font-bold">
                 II
               </span>
               <span>Phần II: Đúng / Sai (a, b, c, d) - {p2Count} câu</span>
@@ -1083,12 +1271,13 @@ export const AnswerKeysTab: React.FC<AnswerKeysTabProps> = ({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             {Array.from({ length: p2Count }, (_, i) => i + 1).map(q => {
+              const displayQ = getP2DisplayQuestionNumber(q, sessionTemplate);
               const qData = currentKey.p2[q] || { a: 'Đ', b: 'Đ', c: 'Đ', d: 'Đ' };
               return (
-                <div key={q} className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2 text-xs">
-                  <div className="font-bold text-slate-800 border-b border-slate-200 pb-1 flex justify-between items-center">
-                    <span>Câu {q}</span>
-                    <span className="text-[11px] text-slate-600 font-semibold">Đúng / Sai</span>
+                <div key={q} className="p-3 bg-emerald-50/35 border border-emerald-200 rounded-xl space-y-2 text-xs">
+                  <div className="font-bold text-slate-800 border-b border-emerald-200 pb-1 flex justify-between items-center">
+                    <span>Câu {displayQ}</span>
+                    <span className="text-[11px] text-emerald-700 font-semibold">Đúng / Sai</span>
                   </div>
                   {['a', 'b', 'c', 'd'].map(sub => (
                     <div key={sub} className="flex items-center justify-between py-0.5">
@@ -1126,9 +1315,10 @@ export const AnswerKeysTab: React.FC<AnswerKeysTabProps> = ({
 
       {/* PART III: MATCHING (GHÉP NỐI) */}
       {p3Count > 0 && (() => {
-        const isMultiQuestionP3 = p3Count > 4 && p3Count % 4 === 0;
-        const p3QuestionGroups = isMultiQuestionP3 ? p3Count / 4 : 0;
-        const p3StartQuestion = p1Count + p2Count + 1;
+        const plan = getTemplateQuestionPlan(sessionTemplate);
+        const p3Grouped = plan.p3Grouped;
+        const p3QuestionGroups = plan.p3QuestionCount;
+        const p3StartQuestion = plan.p3Start;
 
         return (
           <div className="pt-4 border-t border-slate-200 space-y-3">
@@ -1138,9 +1328,11 @@ export const AnswerKeysTab: React.FC<AnswerKeysTabProps> = ({
                   III
                 </span>
                 <span>
-                  {isMultiQuestionP3
-                    ? `Phần III: Ghép nối (${p3QuestionGroups} câu • ${p3Count} cặp)`
-                    : `Phần III: Ghép nối (${p3Count} cặp)`}
+                  {p3Grouped
+                    ? `Phần III: Ghép nối (${p3QuestionGroups} câu: ${
+                        plan.p3Start === plan.p3End ? `Câu ${plan.p3Start}` : `Câu ${plan.p3Start}–${plan.p3End}`
+                      } • ${p3Count} ý)`
+                    : `Phần III: Ghép nối (Câu ${plan.p3Start}${plan.p3End > plan.p3Start ? `–${plan.p3End}` : ''})`}
                 </span>
               </h3>
               <span className="text-xs text-slate-500 font-medium">
@@ -1148,7 +1340,7 @@ export const AnswerKeysTab: React.FC<AnswerKeysTabProps> = ({
               </span>
             </div>
 
-            {isMultiQuestionP3 ? (
+            {p3Grouped ? (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                 {Array.from({ length: p3QuestionGroups }, (_, gIdx) => {
                   const qNum = p3StartQuestion + gIdx;
@@ -1166,7 +1358,7 @@ export const AnswerKeysTab: React.FC<AnswerKeysTabProps> = ({
                         const currentChoice = currentKey.p3?.[item] || 'A';
                         return (
                           <div key={item} className="flex flex-wrap items-center justify-between gap-2 py-0.5">
-                            <span className="font-semibold text-slate-700 min-w-[42px]">Ý {subIdx}:</span>
+                            <span className="font-semibold text-slate-700 min-w-[46px]">Ý {qNum}.{subIdx}:</span>
                             <div className="flex items-center gap-2 sm:gap-1.5">
                               {['A', 'B', 'C', 'D'].map(opt => (
                                 <button
@@ -1192,13 +1384,14 @@ export const AnswerKeysTab: React.FC<AnswerKeysTabProps> = ({
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2.5">
                 {Array.from({ length: p3Count }, (_, i) => i + 1).map(item => {
+                  const qNum = p3StartQuestion + (item - 1);
                   const currentChoice = currentKey.p3?.[item] || 'A';
                   return (
                     <div
                       key={item}
                       className="p-2.5 bg-amber-50/50 border border-amber-200 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs shadow-xs"
                     >
-                      <span className="font-bold text-slate-800 min-w-[50px]">Cặp {item}:</span>
+                      <span className="font-bold text-slate-800 min-w-[54px]">Câu {qNum}:</span>
                       <div className="flex items-center gap-2 sm:gap-1.5">
                         {['A', 'B', 'C', 'D'].map(opt => (
                           <button
@@ -1225,21 +1418,22 @@ export const AnswerKeysTab: React.FC<AnswerKeysTabProps> = ({
 
       {/* PART IV: FILL-IN / SHORT ANSWER (ĐIỀN KHUYẾT) */}
       {p4Count > 0 && (() => {
-        const isP4Bubbles =
-          sessionTemplate.p4Mode === 'bubbles' ||
-          !!(sessionTemplate.learnedConfig?.p4BubbleCoords && sessionTemplate.learnedConfig.p4BubbleCoords.length > 0);
+        const plan = getTemplateQuestionPlan(sessionTemplate);
+        const isP4Bubbles = plan.isP4Bubbles;
+        const p4RangeText =
+          plan.p4Start === plan.p4End ? `Câu ${plan.p4Start}` : `Câu ${plan.p4Start}–${plan.p4End}`;
 
         return (
           <div className="pt-4 border-t border-slate-200 space-y-3">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-bold text-slate-800 flex items-center gap-2">
-                <span className="w-6 h-6 rounded-lg bg-emerald-100 text-emerald-800 text-xs flex items-center justify-center font-bold">
+                <span className="w-6 h-6 rounded-lg bg-violet-100 text-violet-800 text-xs flex items-center justify-center font-bold">
                   IV
                 </span>
                 <span>
                   {isP4Bubbles
-                    ? `Phần IV: Điền khuyết — Tô đáp án A, B, C, D (${p4Count} ý)`
-                    : `Phần IV: Điền khuyết / Trả lời ngắn (${p4Count} câu)`}
+                    ? `Phần IV: Điền khuyết — Tô đáp án A, B, C, D (${p4RangeText} • ${p4Count} ý)`
+                    : `Phần IV: Điền khuyết / Trả lời ngắn (${p4RangeText})`}
                 </span>
               </h3>
               <span className="text-xs text-slate-500 font-medium">
@@ -1247,17 +1441,60 @@ export const AnswerKeysTab: React.FC<AnswerKeysTabProps> = ({
               </span>
             </div>
 
-            {isP4Bubbles ? (
+            {plan.p4Grouped ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                {Array.from({ length: plan.p4QuestionCount }, (_, gIdx) => {
+                  const qNum = plan.p4Start + gIdx;
+                  return (
+                    <div
+                      key={qNum}
+                      className="p-3 bg-violet-50/50 border border-violet-200 rounded-xl space-y-2 text-xs"
+                    >
+                      <div className="font-bold text-slate-800 border-b border-violet-200 pb-1 flex justify-between items-center">
+                        <span>Câu {qNum}</span>
+                        <span className="text-[11px] text-violet-800 font-semibold">Điền khuyết (A–D)</span>
+                      </div>
+                      {[1, 2, 3, 4].map(subIdx => {
+                        const item = gIdx * 4 + subIdx;
+                        const rawVal = (currentKey.p4?.[item] || 'A').trim().toUpperCase();
+                        const currentChoice = ['A', 'B', 'C', 'D'].includes(rawVal) ? rawVal : 'A';
+                        return (
+                          <div key={item} className="flex flex-wrap items-center justify-between gap-2 py-0.5">
+                            <span className="font-semibold text-slate-700 min-w-[46px]">Ý {qNum}.{subIdx}:</span>
+                            <div className="flex items-center gap-2 sm:gap-1.5">
+                              {['A', 'B', 'C', 'D'].map(opt => (
+                                <button
+                                  key={opt}
+                                  onClick={() => handleUpdateP4(item, opt)}
+                                  className={`w-10 h-10 sm:w-8 sm:h-8 rounded-lg border text-sm sm:text-xs font-bold transition flex items-center justify-center ${
+                                    currentChoice === opt
+                                      ? 'bg-violet-600 text-white border-violet-600 shadow-sm ring-1 ring-violet-400'
+                                      : 'bg-white text-slate-800 border-slate-300 hover:bg-slate-100'
+                                  }`}
+                                >
+                                  {opt}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : isP4Bubbles ? (
               <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2.5">
                 {Array.from({ length: p4Count }, (_, i) => i + 1).map(item => {
+                  const info = getP4DisplayInfo(item, sessionTemplate);
                   const rawVal = (currentKey.p4?.[item] || 'A').trim().toUpperCase();
                   const currentChoice = ['A', 'B', 'C', 'D'].includes(rawVal) ? rawVal : 'A';
                   return (
                     <div
                       key={item}
-                      className="p-2.5 bg-emerald-50/50 border border-emerald-200 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs shadow-xs"
+                      className="p-2.5 bg-violet-50/50 border border-violet-200 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs shadow-xs"
                     >
-                      <span className="font-bold text-slate-800 min-w-[50px]">Ý {item}:</span>
+                      <span className="font-bold text-slate-800 min-w-[54px]">{info.uiLabel}:</span>
                       <div className="flex items-center gap-2 sm:gap-1.5">
                         {['A', 'B', 'C', 'D'].map(opt => (
                           <button
@@ -1265,7 +1502,7 @@ export const AnswerKeysTab: React.FC<AnswerKeysTabProps> = ({
                             onClick={() => handleUpdateP4(item, opt)}
                             className={`w-10 h-10 sm:w-8 sm:h-8 rounded-lg border text-sm sm:text-xs font-bold transition flex items-center justify-center ${
                               currentChoice === opt
-                                ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm ring-1 ring-emerald-400'
+                                ? 'bg-violet-600 text-white border-violet-600 shadow-sm ring-1 ring-violet-400'
                                 : 'bg-white text-slate-800 border-slate-300 hover:bg-slate-100'
                             }`}
                           >
@@ -1280,14 +1517,15 @@ export const AnswerKeysTab: React.FC<AnswerKeysTabProps> = ({
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                 {Array.from({ length: p4Count }, (_, i) => i + 1).map(q => {
+                  const info = getP4DisplayInfo(q, sessionTemplate);
                   const currentText = currentKey.p4?.[q] || '';
                   return (
                     <div
                       key={q}
-                      className="p-3 bg-emerald-50/40 border border-emerald-200 rounded-xl space-y-1.5 text-xs shadow-xs"
+                      className="p-3 bg-violet-50/40 border border-violet-200 rounded-xl space-y-1.5 text-xs shadow-xs"
                     >
                       <div className="flex items-center justify-between font-bold text-slate-700">
-                        <span>Câu {q}</span>
+                        <span>{info.uiLabel}</span>
                         <span className="text-[10px] text-slate-500">Từ khóa đáp án</span>
                       </div>
                       <input
@@ -1295,7 +1533,7 @@ export const AnswerKeysTab: React.FC<AnswerKeysTabProps> = ({
                         value={currentText}
                         onChange={e => handleUpdateP4(q, e.target.value)}
                         placeholder="Ví dụ: RAM, CPU, 8, Hà Nội..."
-                        className="w-full min-h-[40px] sm:min-h-[36px] bg-white border border-slate-300 text-slate-800 font-bold px-2.5 py-1.5 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 text-xs"
+                        className="w-full min-h-[40px] sm:min-h-[36px] bg-white border border-slate-300 text-slate-800 font-bold px-2.5 py-1.5 rounded-lg focus:outline-none focus:ring-2 focus:ring-violet-500 text-xs"
                       />
                     </div>
                   );
@@ -1306,15 +1544,15 @@ export const AnswerKeysTab: React.FC<AnswerKeysTabProps> = ({
         );
       })()}
 
-      {/* AI KEY PARSER MODAL */}
+      {/* MULTI-MODE ANSWER KEY IMPORT MODAL (Excel / Photo / AI Text) */}
       {isAiModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
           <div className="bg-white rounded-2xl shadow-xl max-w-lg w-full max-h-[92dvh] overflow-hidden flex flex-col">
             <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 flex items-center justify-between bg-slate-50">
               <div className="flex items-center gap-2 min-w-0">
-                <Sparkles className="w-5 h-5 text-indigo-600 shrink-0" />
+                <Upload className="w-5 h-5 text-indigo-600 shrink-0" />
                 <h3 className="text-sm sm:text-base font-bold text-slate-800 truncate">
-                  Trích Xuất Đáp Án Bằng Gemini AI
+                  Nhập Đáp Án Nhanh
                 </h3>
               </div>
               <button
@@ -1325,22 +1563,175 @@ export const AnswerKeysTab: React.FC<AnswerKeysTabProps> = ({
               </button>
             </div>
 
+            {/* Mode tabs */}
+            <div className="px-4 sm:px-5 pt-3 bg-white">
+              <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 rounded-xl border border-slate-200 text-xs font-bold">
+                <button
+                  type="button"
+                  onClick={() => setImportMode('excel')}
+                  className={`min-h-[38px] rounded-lg px-2 py-1.5 flex items-center justify-center gap-1.5 transition ${
+                    importMode === 'excel'
+                      ? 'bg-white text-emerald-700 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />
+                  <span>Excel / CSV</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setImportMode('image')}
+                  className={`min-h-[38px] rounded-lg px-2 py-1.5 flex items-center justify-center gap-1.5 transition ${
+                    importMode === 'image'
+                      ? 'bg-white text-indigo-700 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Camera className="w-3.5 h-3.5 shrink-0" />
+                  <span>Ảnh chụp</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setImportMode('text')}
+                  className={`min-h-[38px] rounded-lg px-2 py-1.5 flex items-center justify-center gap-1.5 transition ${
+                    importMode === 'text'
+                      ? 'bg-white text-violet-700 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <FileText className="w-3.5 h-3.5 shrink-0" />
+                  <span>Văn bản</span>
+                </button>
+              </div>
+            </div>
+
             <div className="p-4 sm:p-5 space-y-3 text-xs overflow-y-auto flex-1">
-              <p className="text-slate-600">
-                Dán bảng đáp án thô (ví dụ từ đề thi, file Word, tin nhắn Zalo) vào đây. Gemini sẽ tự động nhận diện từng câu Phần I, II, III và IV theo cấu trúc mẫu phiếu đang chọn.
-              </p>
-              <textarea
-                value={aiRawText}
-                onChange={e => setAiRawText(e.target.value)}
-                placeholder="Ví dụ:
+              {importMode === 'excel' && (
+                <div className="space-y-3">
+                  <p className="text-slate-600 leading-relaxed">
+                    Nhập <strong>cùng lúc nhiều mã đề</strong> từ file Excel (<code className="bg-slate-100 px-1 rounded">.xlsx/.xls/.csv</code>), xử lý trực tiếp trên máy không cần mạng.
+                  </p>
+                  <div className="p-3 rounded-xl bg-emerald-50/70 border border-emerald-200 text-emerald-950 space-y-1.5 text-[11px]">
+                    <div className="font-bold">Hỗ trợ 2 kiểu bảng phổ biến:</div>
+                    <ul className="list-disc pl-4 space-y-0.5 text-emerald-900">
+                      <li>Bảng ngang nhiều mã: cột <strong>Phần | Câu | 101 | 102 | 103</strong></li>
+                      <li>Bảng dọc: cột <strong>Mã đề | Phần | Câu | Đáp án</strong></li>
+                    </ul>
+                  </div>
+
+                  <input
+                    ref={excelInputRef}
+                    type="file"
+                    accept=".xlsx,.xls,.csv"
+                    className="hidden"
+                    onChange={e => void handleExcelAnswerKeyUpload(e.target.files?.[0] || null)}
+                  />
+
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <button
+                      type="button"
+                      disabled={isExcelParsing}
+                      onClick={() => excelInputRef.current?.click()}
+                      className="flex-1 min-h-[44px] px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold rounded-xl shadow-sm transition flex items-center justify-center gap-2"
+                    >
+                      {isExcelParsing ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Upload className="w-4 h-4" />
+                      )}
+                      <span>{isExcelParsing ? 'Đang đọc file...' : 'Chọn file Excel / CSV đáp án'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void downloadSampleAnswerKeyExcel(sessionTemplate, examCodes, sessionAnswerKeys)}
+                      className="min-h-[44px] px-3.5 py-2.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 text-xs font-bold rounded-xl transition flex items-center justify-center gap-1.5"
+                    >
+                      <Download className="w-4 h-4 text-emerald-600" />
+                      <span>Tải file mẫu</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {importMode === 'image' && (
+                <div className="space-y-3">
+                  <p className="text-slate-600 leading-relaxed">
+                    Chụp hoặc tải ảnh bảng đáp án in/viết tay (tờ đáp án đề thi). AI sẽ tự đọc từng câu và nạp vào mã đề.
+                  </p>
+                  <input
+                    ref={keyImageInputRef}
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={e => void handlePickKeyImage(e.target.files?.[0] || null)}
+                  />
+
+                  {keyImageDataUrl ? (
+                    <div className="space-y-2.5">
+                      <div className="rounded-xl border border-slate-200 bg-slate-900/5 overflow-hidden relative">
+                        <img
+                          src={keyImageDataUrl}
+                          alt="Xem trước ảnh đáp án"
+                          className="w-full max-h-60 object-contain mx-auto"
+                        />
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                        <span className="text-slate-600 truncate max-w-[60%] font-medium">
+                          {keyImageName || 'Ảnh đã chọn'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => keyImageInputRef.current?.click()}
+                          className="text-indigo-600 hover:underline font-bold"
+                        >
+                          Chọn ảnh khác
+                        </button>
+                      </div>
+                      <label className="flex items-center gap-2 text-[11px] font-semibold text-slate-700 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={useDetectedCode}
+                          onChange={e => setUseDetectedCode(e.target.checked)}
+                          className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                        />
+                        <span>
+                          Tự chuyển/tạo mã đề theo số in trên ảnh (nếu không có sẽ nạp vào Mã <strong>{selectedCode}</strong>)
+                        </span>
+                      </label>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => keyImageInputRef.current?.click()}
+                      className="w-full min-h-[120px] border-2 border-dashed border-indigo-300 hover:border-indigo-500 bg-indigo-50/40 hover:bg-indigo-50 rounded-2xl p-4 flex flex-col items-center justify-center gap-2 text-indigo-700 transition"
+                    >
+                      <Camera className="w-8 h-8" />
+                      <span className="font-bold text-xs">Chụp ảnh / Chọn ảnh bảng đáp án</span>
+                      <span className="text-[11px] text-slate-500">Hỗ trợ JPG, PNG, WEBP — chụp thẳng góc đủ sáng</span>
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {importMode === 'text' && (
+                <div className="space-y-3">
+                  <p className="text-slate-600">
+                    Dán bảng đáp án thô (ví dụ từ file Word, tin nhắn Zalo) để nạp vào <strong>Mã đề {selectedCode}</strong>.
+                  </p>
+                  <textarea
+                    value={aiRawText}
+                    onChange={e => setAiRawText(e.target.value)}
+                    placeholder="Ví dụ:
 Phần I: 1B, 2C, 3A, 4D, 5B...
 Phần II:
 Câu 1: a-Đ, b-S, c-Đ, d-Đ
 Phần III (nếu có): 1A, 2C, 3B, 4D
 Phần IV (nếu có): 1: RAM, 2: CPU"
-                rows={7}
-                className="w-full bg-slate-50 border border-slate-300 text-slate-800 text-xs font-mono p-3 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500"
-              />
+                    rows={7}
+                    className="w-full bg-slate-50 border border-slate-300 text-slate-800 text-xs font-mono p-3 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+              )}
             </div>
 
             <div className="px-4 sm:px-5 py-3 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-end gap-2">
@@ -1348,16 +1739,36 @@ Phần IV (nếu có): 1: RAM, 2: CPU"
                 onClick={() => setIsAiModalOpen(false)}
                 className="min-h-[42px] sm:min-h-[36px] px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 text-xs font-medium rounded-xl"
               >
-                Hủy
+                Đóng
               </button>
-              <button
-                onClick={handleRunAiKeyParser}
-                disabled={isAiParsing || !aiRawText.trim()}
-                className="flex-1 sm:flex-none min-h-[42px] sm:min-h-[36px] px-4 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold rounded-xl shadow-sm transition flex items-center justify-center gap-1.5"
-              >
-                <Sparkles className="w-4 h-4" />
-                <span>{isAiParsing ? 'Đang trích xuất...' : 'Trích Xuất Đáp Án'}</span>
-              </button>
+              {importMode === 'image' && (
+                <button
+                  onClick={() => void handleRunImageKeyParser()}
+                  disabled={isImageParsing || !keyImageDataUrl}
+                  className="flex-1 sm:flex-none min-h-[42px] sm:min-h-[36px] px-4 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold rounded-xl shadow-sm transition flex items-center justify-center gap-1.5"
+                >
+                  {isImageParsing ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-4 h-4" />
+                  )}
+                  <span>{isImageParsing ? 'Đang đọc ảnh...' : 'Đọc đáp án từ ảnh'}</span>
+                </button>
+              )}
+              {importMode === 'text' && (
+                <button
+                  onClick={() => void handleRunAiKeyParser()}
+                  disabled={isAiParsing || !aiRawText.trim()}
+                  className="flex-1 sm:flex-none min-h-[42px] sm:min-h-[36px] px-4 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold rounded-xl shadow-sm transition flex items-center justify-center gap-1.5"
+                >
+                  {isAiParsing ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-4 h-4" />
+                  )}
+                  <span>{isAiParsing ? 'Đang trích xuất...' : 'Trích Xuất Đáp Án'}</span>
+                </button>
+              )}
             </div>
           </div>
         </div>

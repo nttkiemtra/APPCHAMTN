@@ -1,3 +1,5 @@
+import type { Timestamp } from 'firebase/firestore';
+
 export type Language = 'vi' | 'en';
 
 export interface P1ResultItem {
@@ -6,6 +8,7 @@ export interface P1ResultItem {
   correct: string;
   isCorrect: boolean;
   isMultiple?: boolean;
+  isDoubtful?: boolean;
   points: number;
 }
 
@@ -13,6 +16,7 @@ export interface P2SubDetail {
   chosen: string;
   correct: string;
   isCorrect: boolean;
+  isDoubtful?: boolean;
 }
 
 export interface P2ResultItem {
@@ -27,6 +31,7 @@ export interface P3ResultItem {
   chosen: string;
   correct: string;
   isCorrect: boolean;
+  isDoubtful?: boolean;
   points: number;
 }
 
@@ -35,6 +40,7 @@ export interface P4ResultItem {
   studentText: string;
   correctText: string;
   isCorrect: boolean;
+  isDoubtful?: boolean;
   points: number;
 }
 
@@ -80,6 +86,10 @@ export interface OMRGradingResult {
   sbdError?: string;
   sheetFingerprint?: string;
   blockOffsets?: SheetBlockOffsets;
+  hasDoubtfulMarks?: boolean;
+  hasMultipleMarks?: boolean;
+  reviewFlags?: ('error' | 'doubtful' | 'multiple')[];
+  cleanWarpedDataUrl?: string;
 }
 
 export type CalibrationBlockKind =
@@ -204,6 +214,7 @@ export interface ExamSession {
   templateId: string;
   defaultCode: string;
   createdAt: string;
+  updatedAt?: string;
   teacherId?: string;
   totalGraded?: number;
   answerKeys?: Record<string, AnswerKeyData>;
@@ -214,6 +225,9 @@ export interface ExamSession {
   academicYear?: string;
   semester?: string;
   isArchived?: boolean;
+  deviceId?: string;
+  syncVersion?: number;
+  syncStatus?: 'synced' | 'pending' | 'error';
 }
 
 export interface StudentAIFeedback {
@@ -226,6 +240,7 @@ export interface StudentAIFeedback {
 export interface GradedRecord {
   id: string;
   timestamp: string;
+  updatedAt?: string;
   sessionId: string;
   sessionName: string;
   studentName: string;
@@ -248,6 +263,12 @@ export interface GradedRecord {
   sheetFingerprint?: string;
   gradingStatus?: 'ok' | 'error';
   gradingError?: string;
+  hasDoubtfulMarks?: boolean;
+  hasMultipleMarks?: boolean;
+  hasCleanOriginal?: boolean;
+  deviceId?: string;
+  syncVersion?: number;
+  syncStatus?: 'synced' | 'pending' | 'error';
 }
 
 export interface CloudSyncProgressInfo {
@@ -263,11 +284,15 @@ export interface ClassAnalytics {
   max: number;
   min: number;
   passRate: number;
-  excellent: number; // 9 - 10
-  good: number;      // 8 - 8.9
-  fair: number;      // 6.5 - 7.9
-  averageCount: number; // 5.0 - 6.4
-  weak: number;      // < 5.0
+  maxScore?: number;
+  passThreshold?: number;
+  averagePercent?: number;
+  includedPartsLabel?: string;
+  excellent: number; // >= 90%
+  good: number;      // 80 - <90%
+  fair: number;      // 65 - <80%
+  averageCount: number; // 50 - <65%
+  weak: number;      // < 50%
   distribution: { range: string; count: number }[];
   questionStats: {
     question: number;
@@ -288,6 +313,10 @@ export interface UserProfile {
   twoFactorPin?: string;
   startDate?: string;
   endDate?: string;
+  activeDeviceId?: string | null;
+  activeDeviceLabel?: string | null;
+  activeSessionUpdatedAt?: Timestamp | string | null;
+  sessionVersion?: number;
 }
 
 export interface AppMember {
@@ -313,3 +342,23 @@ export interface MemberAuthStatus {
   member: AppMember | null;
   message?: string;
 }
+
+export type AdminAuditAction =
+  | 'add_member'
+  | 'extend_member'
+  | 'lock_member'
+  | 'unlock_member'
+  | 'change_role'
+  | 'delete_member';
+
+export interface AdminAuditLog {
+  id: string;
+  action: AdminAuditAction;
+  actorEmail: string;
+  actorName: string;
+  targetEmail: string;
+  targetName: string;
+  summary: string;
+  createdAt: string;
+}
+

@@ -568,13 +568,13 @@ export function formatP3ItemLabel(
   template?: Pick<ExamTemplate, 'p1Count' | 'p2Count' | 'p3Count'>
 ): string {
   const p3Count = template?.p3Count || 0;
-  if (p3Count > 4 && p3Count % 4 === 0) {
-    const startQ = (template?.p1Count || 0) + (template?.p2Count || 0) + 1;
+  const startQ = (template?.p1Count || 0) + (template?.p2Count || 0) + 1;
+  if (p3Count >= 4 && p3Count % 4 === 0) {
     const qNum = startQ + Math.floor((itemIndex - 1) / 4);
     const subIdx = ((itemIndex - 1) % 4) + 1;
-    return `C${qNum}.${subIdx}`;
+    return `Câu ${qNum}.${subIdx}`;
   }
-  return `Cặp ${itemIndex}-`;
+  return `Câu ${startQ + (itemIndex - 1)}`;
 }
 
 function pickFiniteScore(val: unknown, fallback: number): number {
@@ -1712,25 +1712,25 @@ export function extractCanonicalSheetRobust(
   };
 
   const bestState: { current: ExtractedCandidate | null } = { current: null };
-  const consider = (quad: [Point, Point, Point, Point] | null): boolean => {
+  const consider = (quad: [Point, Point, Point, Point] | null, earlyExitThreshold: number = 112): boolean => {
     if (!quad) return false;
     const res = evaluateCandidate(quad);
     if (!bestState.current || res.confidence > bestState.current.confidence) {
       bestState.current = res;
     }
-    return res.confidence >= 120;
+    return res.confidence >= earlyExitThreshold;
   };
 
-  // Pass 1: Fast standard detection (or confirmed live-camera hint quad)
+  // Pass 1: Fast standard detection (prefer live-camera hintQuad when valid, fallback to fast 520px scan)
   const fastQuad =
     detectQuadInCanvas(srcCanvas, {
       targetSw: 520,
       customCornerThreshold,
-      maxCandidates: 36,
+      maxCandidates: 34,
       allowRotated90: true
     }) || hintQuad;
 
-  if (consider(fastQuad)) {
+  if (consider(fastQuad, 112)) {
     return bestState.current;
   }
 
@@ -1739,37 +1739,39 @@ export function extractCanonicalSheetRobust(
     return bestState.current;
   }
 
-  // Pass 2: High-resolution + 1px erosion & multi-threshold passes (detaches markers touching thin 1px OMR borders)
-  const recoveryConfigs: QuadDetectOptions[] = [
-    { targetSw: 820, customCornerThreshold, erode1px: true, thresholdFactor: 1.0, maxCandidates: 60, allowRotated90: true },
-    { targetSw: 820, customCornerThreshold, erode1px: false, thresholdFactor: 0.8, maxCandidates: 60, allowRotated90: true },
-    { targetSw: 820, customCornerThreshold, erode1px: false, thresholdFactor: 1.18, maxCandidates: 60, allowRotated90: true }
-  ];
+  // Pass 2 & 3: Prioritize highest-yield recovery configs first for faster A4 & mobile scans
+  const recoveryConfigs: QuadDetectOptions[] = [];
 
-  // Pass 3: Focused A4 ROI crops — eliminates printed exam text below/beside OMR header from competing
   if (srcH > srcW * 1.08) {
-    // Portrait A4: OMR header is typically in top half (0°) or bottom half (180° scanned upside-down)
+    // Portrait A4: OMR header is almost always in the top half (0°); check ROI first (~2x effective zoom)
     const halfH = Math.round(srcH * 0.54);
     recoveryConfigs.push(
-      { targetSw: 820, customCornerThreshold, erode1px: false, maxCandidates: 56, roi: { x: 0, y: 0, w: srcW, h: halfH } },
-      { targetSw: 820, customCornerThreshold, erode1px: true, maxCandidates: 56, roi: { x: 0, y: 0, w: srcW, h: halfH } },
-      { targetSw: 820, customCornerThreshold, erode1px: false, maxCandidates: 56, roi: { x: 0, y: srcH - halfH, w: srcW, h: halfH } },
-      { targetSw: 820, customCornerThreshold, erode1px: true, maxCandidates: 56, roi: { x: 0, y: srcH - halfH, w: srcW, h: halfH } }
+      { targetSw: 720, customCornerThreshold, erode1px: false, maxCandidates: 52, roi: { x: 0, y: 0, w: srcW, h: halfH } },
+      { targetSw: 720, customCornerThreshold, erode1px: true, maxCandidates: 52, roi: { x: 0, y: 0, w: srcW, h: halfH } },
+      { targetSw: 720, customCornerThreshold, erode1px: false, maxCandidates: 52, roi: { x: 0, y: srcH - halfH, w: srcW, h: halfH } },
+      { targetSw: 720, customCornerThreshold, erode1px: true, maxCandidates: 52, roi: { x: 0, y: srcH - halfH, w: srcW, h: halfH } }
     );
   } else if (srcW > srcH * 1.08) {
-    // Landscape A4 (e.g., scanned 90°/270° sideways): OMR header may sit in left or right half vertically
+    // Landscape A4 (e.g., scanned 90°/270° sideways): check left/right halves
     const halfW = Math.round(srcW * 0.54);
     recoveryConfigs.push(
-      { targetSw: 720, customCornerThreshold, erode1px: false, maxCandidates: 56, allowRotated90: true, roi: { x: 0, y: 0, w: halfW, h: srcH } },
-      { targetSw: 720, customCornerThreshold, erode1px: true, maxCandidates: 56, allowRotated90: true, roi: { x: 0, y: 0, w: halfW, h: srcH } },
-      { targetSw: 720, customCornerThreshold, erode1px: false, maxCandidates: 56, allowRotated90: true, roi: { x: srcW - halfW, y: 0, w: halfW, h: srcH } },
-      { targetSw: 720, customCornerThreshold, erode1px: true, maxCandidates: 56, allowRotated90: true, roi: { x: srcW - halfW, y: 0, w: halfW, h: srcH } }
+      { targetSw: 680, customCornerThreshold, erode1px: false, maxCandidates: 52, allowRotated90: true, roi: { x: 0, y: 0, w: halfW, h: srcH } },
+      { targetSw: 680, customCornerThreshold, erode1px: true, maxCandidates: 52, allowRotated90: true, roi: { x: 0, y: 0, w: halfW, h: srcH } },
+      { targetSw: 680, customCornerThreshold, erode1px: false, maxCandidates: 52, allowRotated90: true, roi: { x: srcW - halfW, y: 0, w: halfW, h: srcH } },
+      { targetSw: 680, customCornerThreshold, erode1px: true, maxCandidates: 52, allowRotated90: true, roi: { x: srcW - halfW, y: 0, w: halfW, h: srcH } }
     );
   }
 
+  // Full-frame high-resolution + erosion & multi-threshold fallback passes
+  recoveryConfigs.push(
+    { targetSw: 780, customCornerThreshold, erode1px: true, thresholdFactor: 1.0, maxCandidates: 56, allowRotated90: true },
+    { targetSw: 780, customCornerThreshold, erode1px: false, thresholdFactor: 0.8, maxCandidates: 56, allowRotated90: true },
+    { targetSw: 780, customCornerThreshold, erode1px: false, thresholdFactor: 1.18, maxCandidates: 56, allowRotated90: true }
+  );
+
   for (const cfg of recoveryConfigs) {
     const q = detectQuadInCanvas(srcCanvas, cfg);
-    if (consider(q)) {
+    if (consider(q, 110)) {
       return bestState.current;
     }
   }
@@ -2996,7 +2998,11 @@ export function gradeCanonicalCanvas(
       p4Results: [],
       warpedCanvas,
       annotatedCanvas,
-      annotatedDataUrl: annotatedCanvas.toDataURL('image/jpeg', 0.68),
+      annotatedDataUrl: annotatedCanvas.toDataURL('image/jpeg', 0.86),
+      cleanWarpedDataUrl: warpedCanvas.toDataURL('image/jpeg', 0.88),
+      hasDoubtfulMarks: false,
+      hasMultipleMarks: false,
+      reviewFlags: ['error'],
       timestamp: new Date().toLocaleString('vi-VN'),
       sheetFingerprint: `${dHash}::INVALID_CODE`,
       blockOffsets
@@ -3062,13 +3068,24 @@ export function gradeCanonicalCanvas(
     let chosen: string | null = null;
     let isMultiple = false;
     let multipleChoices: string[] = [];
+    let isDoubtful = false;
 
-    if (sorted[1] < (bubbleThreshold + 3) && (sorted[1] - sorted[0] < (contrastDelta + 9)) && sorted[0] < (bubbleThreshold - 5)) {
+    const topMargin = sorted.length > 1 ? sorted[1] - sorted[0] : 255;
+
+    if (sorted[1] < (bubbleThreshold + 3) && (topMargin < (contrastDelta + 9)) && sorted[0] < (bubbleThreshold - 5)) {
       isMultiple = true;
       multipleChoices = [questionOptions[densities.indexOf(sorted[0])].opt, questionOptions[densities.indexOf(sorted[1])].opt];
       chosen = `Tô 2 ô: ${multipleChoices.join(' & ')}`;
-    } else if ((sorted[1] - sorted[0] > contrastDelta) || (sorted[0] < bubbleThreshold)) {
+    } else if ((topMargin > contrastDelta) || (sorted[0] < bubbleThreshold)) {
       chosen = questionOptions[minIdx].opt;
+      if (
+        (sorted[0] >= bubbleThreshold - 4 && sorted[0] <= bubbleThreshold + 12 && topMargin < contrastDelta + 8) ||
+        (sorted[1] < bubbleThreshold + 10 && topMargin < contrastDelta + 12)
+      ) {
+        isDoubtful = true;
+      }
+    } else if (sorted[0] < bubbleThreshold + 16 && topMargin >= Math.max(5, contrastDelta * 0.55)) {
+      isDoubtful = true;
     }
 
     const correctOpt = p1Key[q] || 'A';
@@ -3120,6 +3137,7 @@ export function gradeCanonicalCanvas(
       correct: correctOpt,
       isCorrect,
       isMultiple,
+      ...(isDoubtful ? { isDoubtful: true } : {}),
       points: isCorrect ? scoreEachP1 : 0.0
     });
   }
@@ -3143,7 +3161,7 @@ export function gradeCanonicalCanvas(
   for (let q = 1; q <= actualP2Limit; q++) {
     const qKey = p2Key[q] || { a: 'Đ', b: 'S', c: 'Đ', d: 'S' };
     let correctCount = 0;
-    const subDetails: Record<string, { chosen: string; correct: string; isCorrect: boolean }> = {};
+    const subDetails: Record<string, { chosen: string; correct: string; isCorrect: boolean; isDoubtful?: boolean }> = {};
 
     for (let i = 0; i < 4; i++) {
       const sub = subItems[i];
@@ -3164,15 +3182,26 @@ export function gradeCanonicalCanvas(
 
       const vd = getBubbleMean(xd, y);
       const vs = getBubbleMean(xs, y);
+      const dsDiff = Math.abs(vd - vs);
+      const minDS = Math.min(vd, vs);
 
       let chosen: string | null = null;
       let chosenX: number | null = null;
+      let isDoubtful = false;
       if (vd < vs && (vs - vd > (contrastDelta - 1) || vd < bubbleThreshold)) {
         chosen = 'Đ';
         chosenX = xd;
       } else if (vs < vd && (vd - vs > (contrastDelta - 1) || vs < bubbleThreshold)) {
         chosen = 'S';
         chosenX = xs;
+      }
+
+      if (vd < bubbleThreshold + 2 && vs < bubbleThreshold + 2) {
+        isDoubtful = true;
+      } else if (chosen !== null && dsDiff < Math.max(8, contrastDelta * 0.9) && minDS > bubbleThreshold - 6) {
+        isDoubtful = true;
+      } else if (chosen === null && minDS < bubbleThreshold + 16 && dsDiff >= Math.max(5, contrastDelta * 0.55)) {
+        isDoubtful = true;
       }
 
       const correctChoice = qKey[sub] || 'Đ';
@@ -3195,7 +3224,12 @@ export function gradeCanonicalCanvas(
         aCtx.beginPath(); aCtx.arc(correctX, y, 7.5, 0, Math.PI * 2); aCtx.stroke();
       }
 
-      subDetails[sub] = { chosen: chosen || '-', correct: correctChoice, isCorrect };
+      subDetails[sub] = {
+        chosen: chosen || '-',
+        correct: correctChoice,
+        isCorrect,
+        ...(isDoubtful ? { isDoubtful: true } : {})
+      };
     }
 
     let qScore = 0.0;
@@ -3247,9 +3281,19 @@ export function gradeCanonicalCanvas(
       }
 
       const sorted = [...densities].sort((a, b) => a - b);
+      const topMargin = sorted.length > 1 ? sorted[1] - sorted[0] : 255;
       let chosen: string | null = null;
-      if ((sorted[1] - sorted[0] > (contrastDelta - 1)) || (sorted[0] < bubbleThreshold)) {
+      let isDoubtful = false;
+      if ((topMargin > (contrastDelta - 1)) || (sorted[0] < bubbleThreshold)) {
         chosen = matchingOptions[minIdx].opt;
+        if (
+          (sorted[0] >= bubbleThreshold - 4 && sorted[0] <= bubbleThreshold + 12 && topMargin < contrastDelta + 8) ||
+          (sorted[1] < bubbleThreshold + 10 && topMargin < contrastDelta + 12)
+        ) {
+          isDoubtful = true;
+        }
+      } else if (sorted[0] < bubbleThreshold + 16 && topMargin >= Math.max(5, contrastDelta * 0.55)) {
+        isDoubtful = true;
       }
 
       const correctOpt = keyP3[q] || 'A';
@@ -3282,6 +3326,7 @@ export function gradeCanonicalCanvas(
         chosen: chosen || 'Chưa tô',
         correct: correctOpt,
         isCorrect,
+        ...(isDoubtful ? { isDoubtful: true } : {}),
         points: isCorrect ? scoreEachP3 : 0.0
       });
     }
@@ -3321,9 +3366,19 @@ export function gradeCanonicalCanvas(
         }
 
         const sorted = [...densities].sort((a, b) => a - b);
+        const topMargin = sorted.length > 1 ? sorted[1] - sorted[0] : 255;
         let chosen: string | null = null;
-        if ((sorted[1] - sorted[0] > (contrastDelta - 1)) || (sorted[0] < bubbleThreshold)) {
+        let isDoubtful = false;
+        if ((topMargin > (contrastDelta - 1)) || (sorted[0] < bubbleThreshold)) {
           chosen = p4Options[minIdx].opt;
+          if (
+            (sorted[0] >= bubbleThreshold - 4 && sorted[0] <= bubbleThreshold + 12 && topMargin < contrastDelta + 8) ||
+            (sorted[1] < bubbleThreshold + 10 && topMargin < contrastDelta + 12)
+          ) {
+            isDoubtful = true;
+          }
+        } else if (sorted[0] < bubbleThreshold + 16 && topMargin >= Math.max(5, contrastDelta * 0.55)) {
+          isDoubtful = true;
         }
 
         const rawCorrect = (keyP4[q] || 'A').trim().toUpperCase();
@@ -3358,6 +3413,7 @@ export function gradeCanonicalCanvas(
           studentText: chosen || 'Chưa tô',
           correctText: correctOpt,
           isCorrect,
+          ...(isDoubtful ? { isDoubtful: true } : {}),
           points: pts
         });
       }
@@ -3453,6 +3509,25 @@ export function gradeCanonicalCanvas(
   const answerSig = computeAnswerSignature(partialResult);
   const sheetFingerprint = `${dHash}::${answerSig}`;
 
+  const hasMultipleMarks = p1Results.some(r => Boolean(r.isMultiple));
+  const hasDoubtfulMarks =
+    p1Results.some(r => Boolean(r.isDoubtful)) ||
+    p2Results.some(r => Object.values(r.subDetails || {}).some(s => Boolean(s.isDoubtful))) ||
+    p3Results.some(r => Boolean(r.isDoubtful)) ||
+    p4Results.some(r => Boolean(r.isDoubtful));
+  const reviewFlags: ('error' | 'doubtful' | 'multiple')[] = [];
+  if (hasMultipleMarks) reviewFlags.push('multiple');
+  if (
+    hasDoubtfulMarks ||
+    resolvedSbdStatus === 'missing' ||
+    resolvedSbdStatus === 'incomplete' ||
+    resolvedSbdStatus === 'ambiguous'
+  ) {
+    reviewFlags.push('doubtful');
+  }
+  const cleanWarpedDataUrl =
+    reviewFlags.length > 0 ? warpedCanvas.toDataURL('image/jpeg', 0.88) : undefined;
+
   return {
     studentName,
     studentId: detectedSbd,
@@ -3477,7 +3552,11 @@ export function gradeCanonicalCanvas(
     p4Results,
     warpedCanvas,
     annotatedCanvas,
-    annotatedDataUrl: annotatedCanvas.toDataURL('image/jpeg', 0.68),
+    annotatedDataUrl: annotatedCanvas.toDataURL('image/jpeg', 0.86),
+    ...(cleanWarpedDataUrl ? { cleanWarpedDataUrl } : {}),
+    hasDoubtfulMarks,
+    hasMultipleMarks,
+    reviewFlags,
     timestamp: new Date().toLocaleString('vi-VN'),
     sheetFingerprint,
     blockOffsets

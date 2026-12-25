@@ -15,7 +15,10 @@ import {
   Calendar,
   Camera,
   AlertTriangle,
-  RefreshCw
+  RefreshCw,
+  Users,
+  MoreVertical,
+  ChevronDown
 } from 'lucide-react';
 import { CloudSyncProgressInfo, ExamSession, ExamTemplate, GradedRecord, Language } from '../types';
 import { appConfirm } from '../services/dialogService';
@@ -45,6 +48,9 @@ interface HistoryTabProps {
   onExportCsv: (format?: string) => void;
   onExportToDrive: () => void;
   bgRestoreProgress?: CloudSyncProgressInfo | null;
+  rosterCount?: number;
+  onOpenRosterModal?: () => void;
+  lastReviewedRecordId?: string | null;
 }
 
 export const HistoryTab: React.FC<HistoryTabProps> = ({
@@ -69,14 +75,30 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
   onImportArchive,
   onExportCsv,
   onExportToDrive,
-  bgRestoreProgress
+  bgRestoreProgress,
+  rosterCount = 0,
+  onOpenRosterModal,
+  lastReviewedRecordId
 }) => {
   const isVi = language === 'vi';
   const [searchTerm, setSearchTerm] = useState('');
-  const [onlyErrors, setOnlyErrors] = useState(false);
+  const [reviewFilter, setReviewFilter] = useState<'all' | 'review' | 'error' | 'marks' | 'duplicate_sbd'>('all');
   const [lmsFormat, setLmsFormat] = useState<string>('standard');
   const [isImporting, setIsImporting] = useState(false);
+  const [isMobileMoreOpen, setIsMobileMoreOpen] = useState(false);
   const archiveInputRef = React.useRef<HTMLInputElement | null>(null);
+  const mobileMoreRef = React.useRef<HTMLDivElement | null>(null);
+
+  React.useEffect(() => {
+    if (!isMobileMoreOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (mobileMoreRef.current && !mobileMoreRef.current.contains(e.target as Node)) {
+        setIsMobileMoreOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [isMobileMoreOpen]);
 
   const availableYears = Array.from(
     new Set(sessions.map(s => (s.academicYear || '2026 - 2027').trim()).filter(Boolean))
@@ -107,11 +129,63 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
     (recClass || '').trim().toLowerCase() === filterClassName.trim().toLowerCase();
 
   const classMatchedRecords = sessionFilteredRecords.filter(r => matchClassFilter(r.className));
-  const errorCount = classMatchedRecords.filter(r => r.gradingStatus === 'error').length;
-  const effectiveOnlyErrors = onlyErrors && errorCount > 0;
+
+  // Detect duplicate non-empty SBDs within the active scope (grouped per session so cross-session repeats don't false-positive)
+  const sbdCounts = new Map<string, number>();
+  classMatchedRecords.forEach(r => {
+    const normSbd = (r.studentId || '').trim().toUpperCase();
+    if (!normSbd || normSbd === '---') return;
+    const key = `${r.sessionId}::${normSbd}`;
+    sbdCounts.set(key, (sbdCounts.get(key) || 0) + 1);
+  });
+
+  const getRecordFlags = (r: GradedRecord) => {
+    const isError = r.gradingStatus === 'error';
+    const hasMultiple = Boolean(r.hasMultipleMarks || r.breakdownP1?.some(p => p.isMultiple));
+    const hasDoubtful = Boolean(
+      r.hasDoubtfulMarks ||
+      r.breakdownP1?.some(p => p.isDoubtful) ||
+      r.breakdownP2?.some(p => Object.values(p.subDetails || {}).some(s => s.isDoubtful)) ||
+      r.breakdownP3?.some(p => p.isDoubtful) ||
+      r.breakdownP4?.some(p => p.isDoubtful)
+    );
+    const normSbd = (r.studentId || '').trim().toUpperCase();
+    const isDuplicateSbd = Boolean(
+      normSbd && normSbd !== '---' && (sbdCounts.get(`${r.sessionId}::${normSbd}`) || 0) >= 2
+    );
+    const needsReview = isError || hasMultiple || hasDoubtful || isDuplicateSbd;
+    return { isError, hasMultiple, hasDoubtful, isDuplicateSbd, needsReview };
+  };
+
+  let errorCount = 0;
+  let marksWarningCount = 0;
+  let duplicateSbdCount = 0;
+  let reviewCount = 0;
+  const flagsByRecordId = new Map<string, ReturnType<typeof getRecordFlags>>();
+  classMatchedRecords.forEach(r => {
+    const f = getRecordFlags(r);
+    flagsByRecordId.set(r.id, f);
+    if (f.isError) errorCount++;
+    if (f.hasMultiple || f.hasDoubtful) marksWarningCount++;
+    if (f.isDuplicateSbd) duplicateSbdCount++;
+    if (f.needsReview) reviewCount++;
+  });
+
+  const activeReviewFilter =
+    (reviewFilter === 'error' && errorCount === 0) ||
+    (reviewFilter === 'marks' && marksWarningCount === 0) ||
+    (reviewFilter === 'duplicate_sbd' && duplicateSbdCount === 0) ||
+    (reviewFilter === 'review' && reviewCount === 0)
+      ? 'all'
+      : reviewFilter;
 
   const filteredRecords = classMatchedRecords.filter(r => {
-    if (effectiveOnlyErrors && r.gradingStatus !== 'error') return false;
+    const f = flagsByRecordId.get(r.id);
+    if (activeReviewFilter === 'review' && !f?.needsReview) return false;
+    if (activeReviewFilter === 'error' && !f?.isError) return false;
+    if (activeReviewFilter === 'marks' && !(f?.hasMultiple || f?.hasDoubtful)) return false;
+    if (activeReviewFilter === 'duplicate_sbd' && !f?.isDuplicateSbd) return false;
+
     const matchSearch =
       r.studentName.toLowerCase().includes(searchTerm.toLowerCase()) ||
       (r.studentId || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
@@ -204,97 +278,254 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
           }}
         />
 
-        {/* Action Toolbar: Clear hierarchy — 1 Primary CTA (Xuất Excel) + High-Contrast Secondary Actions */}
-        <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
-          <div className="col-span-2 sm:col-span-1 inline-flex items-stretch rounded-xl overflow-hidden border border-emerald-700 shadow-sm shrink-0 min-h-[42px] sm:min-h-[40px]">
-            <select
-              value={lmsFormat}
-              onChange={e => setLmsFormat(e.target.value)}
-              className="bg-emerald-50 text-emerald-950 text-xs font-bold px-2.5 py-2 border-r border-emerald-200 focus:outline-none min-h-[42px] sm:min-h-[40px]"
-              title="Chọn mẫu file Excel / LMS"
-            >
-              {LMS_FORMATS.map(f => (
-                <option key={f.id} value={f.id}>
-                  {f.id === 'standard'
-                    ? 'Chuẩn BGD'
-                    : f.id === 'vnedu'
-                    ? 'vnEdu'
-                    : f.id === 'smas'
-                    ? 'SMAS'
-                    : f.id === 'k12online'
-                    ? 'K12Online'
-                    : 'Moodle'}
-                </option>
-              ))}
-            </select>
-            <button
-              onClick={() => onExportCsv(lmsFormat)}
-              className="flex-1 sm:flex-none px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition flex items-center justify-center gap-1.5 whitespace-nowrap min-h-[42px] sm:min-h-[40px]"
-            >
-              <FileSpreadsheet className="w-4 h-4" />
-              <span>{isVi ? 'Xuất Excel' : 'Export CSV'}</span>
-            </button>
+        {/* Action Toolbar: Decluttered on mobile (Xuất Excel + ZIP + Khác ▾), full row on sm:+ */}
+        <div className="space-y-2 sm:space-y-0">
+          {/* Mobile Compact Toolbar (< sm) */}
+          <div className="flex sm:hidden flex-col gap-2">
+            <div className="inline-flex items-stretch rounded-xl overflow-hidden border border-emerald-700 shadow-sm min-h-[44px]">
+              <select
+                value={lmsFormat}
+                onChange={e => setLmsFormat(e.target.value)}
+                className="bg-emerald-50 text-emerald-950 text-xs font-bold px-2.5 py-2 border-r border-emerald-200 focus:outline-none min-h-[44px]"
+                title="Chọn mẫu file Excel / LMS"
+              >
+                {LMS_FORMATS.map(f => (
+                  <option key={f.id} value={f.id}>
+                    {f.id === 'standard'
+                      ? 'Chuẩn BGD'
+                      : f.id === 'vnedu'
+                      ? 'vnEdu'
+                      : f.id === 'smas'
+                      ? 'SMAS'
+                      : f.id === 'k12online'
+                      ? 'K12Online'
+                      : 'Moodle'}
+                  </option>
+                ))}
+              </select>
+              <button
+                onClick={() => onExportCsv(lmsFormat)}
+                className="flex-1 px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition flex items-center justify-center gap-1.5 whitespace-nowrap min-h-[44px]"
+              >
+                <FileSpreadsheet className="w-4 h-4" />
+                <span>{isVi ? 'Xuất Excel' : 'Export CSV'}</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                onClick={onDownloadZip}
+                className="px-3 py-2 min-h-[44px] bg-amber-100 hover:bg-amber-200 text-amber-950 border border-amber-300 text-xs font-bold rounded-xl shadow-2xs transition flex items-center justify-center gap-1.5 whitespace-nowrap"
+              >
+                <Package className="w-4 h-4 text-amber-800 shrink-0" />
+                <span className="truncate">{isVi ? 'Tải ZIP' : 'Export ZIP'}</span>
+              </button>
+
+              <div className="relative" ref={mobileMoreRef}>
+                <button
+                  type="button"
+                  onClick={() => setIsMobileMoreOpen(prev => !prev)}
+                  className="w-full px-3 py-2 min-h-[44px] bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 text-xs font-bold rounded-xl shadow-2xs transition flex items-center justify-center gap-1.5"
+                >
+                  <MoreVertical className="w-4 h-4 text-slate-600 shrink-0" />
+                  <span>{isVi ? 'Khác' : 'More'}</span>
+                  <ChevronDown className={`w-3.5 h-3.5 text-slate-500 transition-transform ${isMobileMoreOpen ? 'rotate-180' : ''}`} />
+                </button>
+
+                {isMobileMoreOpen && (
+                  <div className="absolute right-0 mt-1.5 w-56 bg-white rounded-xl shadow-xl border border-slate-200 py-1.5 z-40 text-xs font-bold text-slate-800">
+                    {onOpenRosterModal && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsMobileMoreOpen(false);
+                          onOpenRosterModal();
+                        }}
+                        className="w-full px-3.5 py-2.5 text-left hover:bg-indigo-50 flex items-center gap-2.5"
+                      >
+                        <Users className="w-4 h-4 text-indigo-600 shrink-0" />
+                        <span className="flex-1">{isVi ? 'Danh sách HS (SBD)' : 'Class Roster'}</span>
+                        {rosterCount > 0 && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-700 font-extrabold">
+                            {rosterCount}
+                          </span>
+                        )}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={isImporting}
+                      onClick={() => {
+                        setIsMobileMoreOpen(false);
+                        archiveInputRef.current?.click();
+                      }}
+                      className="w-full px-3.5 py-2.5 text-left hover:bg-slate-50 disabled:opacity-50 flex items-center gap-2.5"
+                    >
+                      <Upload className="w-4 h-4 text-violet-600 shrink-0" />
+                      <span>{isImporting ? 'Đang nạp...' : (isVi ? 'Nhập .ZIP / .JSON' : 'Import ZIP/JSON')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsMobileMoreOpen(false);
+                        onExportToDrive();
+                      }}
+                      className="w-full px-3.5 py-2.5 text-left hover:bg-slate-50 flex items-center gap-2.5"
+                    >
+                      <HardDrive className="w-4 h-4 text-indigo-600 shrink-0" />
+                      <span>{isVi ? 'Lưu Google Drive' : 'Sync Drive'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsMobileMoreOpen(false);
+                        onOpenArchiveModal();
+                      }}
+                      className="w-full px-3.5 py-2.5 text-left hover:bg-slate-50 flex items-center gap-2.5"
+                    >
+                      <FolderArchive className="w-4 h-4 text-amber-700 shrink-0" />
+                      <span>{isVi ? 'Lưu trữ & Dọn đợt' : 'Archive & Cleanup'}</span>
+                    </button>
+                    {records.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setIsMobileMoreOpen(false);
+                          const ok = await appConfirm({
+                            title: isVi ? 'Xóa toàn bộ Sổ Điểm?' : 'Clear all records?',
+                            message: isVi
+                              ? 'Thầy/Cô có chắc chắn muốn xóa toàn bộ lịch sử bài chấm không? Nếu chỉ muốn xóa một đợt cũ, hãy dùng nút "Lưu trữ & Dọn đợt cũ".'
+                              : 'Clear all exam records?',
+                            confirmLabel: isVi ? 'Xóa Sổ Điểm' : 'Clear',
+                            tone: 'danger'
+                          });
+                          if (ok) {
+                            onClearHistory();
+                          }
+                        }}
+                        className="w-full px-3.5 py-2.5 text-left text-rose-700 hover:bg-rose-50 border-t border-slate-100 mt-1 pt-2.5 flex items-center gap-2.5"
+                      >
+                        <Trash2 className="w-4 h-4 shrink-0" />
+                        <span>{isVi ? 'Xóa Sổ Điểm' : 'Clear'}</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
           </div>
 
-          <button
-            onClick={onDownloadZip}
-            className="px-3.5 py-2 min-h-[42px] sm:min-h-[40px] bg-amber-100 hover:bg-amber-200 text-amber-950 border border-amber-300 text-xs font-bold rounded-xl shadow-2xs transition flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
-            title="Tải 1 file ZIP chứa toàn bộ ảnh bài làm, dữ liệu phúc khảo và file Excel"
-          >
-            <Package className="w-4 h-4 text-amber-800 shrink-0" />
-            <span className="truncate">{isVi ? 'Tải File ZIP' : 'Export ZIP'}</span>
-          </button>
+          {/* Desktop / Tablet Full Toolbar (>= sm) */}
+          <div className="hidden sm:flex sm:flex-wrap items-center gap-1.5">
+            <div className="inline-flex items-stretch rounded-lg overflow-hidden border border-emerald-700 shadow-xs shrink-0 min-h-[34px]">
+              <select
+                value={lmsFormat}
+                onChange={e => setLmsFormat(e.target.value)}
+                className="bg-emerald-50 text-emerald-950 text-xs font-bold px-2 py-1 border-r border-emerald-200 focus:outline-none min-h-[34px]"
+                title="Chọn mẫu file Excel / LMS"
+              >
+                {LMS_FORMATS.map(f => (
+                  <option key={f.id} value={f.id}>
+                    {f.id === 'standard'
+                      ? 'Chuẩn BGD'
+                      : f.id === 'vnedu'
+                      ? 'vnEdu'
+                      : f.id === 'smas'
+                      ? 'SMAS'
+                      : f.id === 'k12online'
+                      ? 'K12Online'
+                      : 'Moodle'}
+                  </option>
+                ))}
+              </select>
+              <button
+                onClick={() => onExportCsv(lmsFormat)}
+                className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition flex items-center justify-center gap-1.5 whitespace-nowrap min-h-[34px]"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                <span>{isVi ? 'Xuất Excel' : 'Export CSV'}</span>
+              </button>
+            </div>
 
-          <button
-            onClick={() => archiveInputRef.current?.click()}
-            disabled={isImporting}
-            className="px-3.5 py-2 min-h-[42px] sm:min-h-[40px] bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-800 border border-slate-300 text-xs font-bold rounded-xl shadow-2xs transition flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
-            title="Tải lên tệp .ZIP hoặc .JSON kết quả đã lưu để xem lại và phúc khảo"
-          >
-            <Upload className="w-4 h-4 text-violet-600 shrink-0" />
-            <span className="truncate">{isImporting ? 'Đang nạp...' : (isVi ? 'Nhập .ZIP / .JSON' : 'Import ZIP / JSON')}</span>
-          </button>
-
-          <button
-            onClick={onExportToDrive}
-            className="px-3.5 py-2 min-h-[42px] sm:min-h-[40px] bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 text-xs font-bold rounded-xl shadow-2xs transition flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
-            title="Đồng bộ toàn bộ bảng điểm và phiếu kết quả lên Google Drive của giáo viên"
-          >
-            <HardDrive className="w-4 h-4 text-indigo-600 shrink-0" />
-            <span className="truncate">{isVi ? 'Lưu Google Drive' : 'Sync Drive'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={onOpenArchiveModal}
-            className="px-3.5 py-2 min-h-[42px] sm:min-h-[40px] bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 text-xs font-bold rounded-xl shadow-2xs transition flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
-            title="Lưu trữ ẩn đợt cũ, sao lưu ZIP riêng từng đợt, dọn ảnh hoặc xóa riêng từng đợt đã xong"
-          >
-            <FolderArchive className="w-4 h-4 text-amber-700 shrink-0" />
-            <span className="truncate">{isVi ? 'Lưu trữ & Dọn đợt' : 'Archive & Cleanup'}</span>
-          </button>
-
-          {records.length > 0 && (
             <button
-              onClick={async () => {
-                const ok = await appConfirm({
-                  title: isVi ? 'Xóa toàn bộ Sổ Điểm?' : 'Clear all records?',
-                  message: isVi
-                    ? 'Thầy/Cô có chắc chắn muốn xóa toàn bộ lịch sử bài chấm không? Nếu chỉ muốn xóa một đợt cũ, hãy dùng nút "Lưu trữ & Dọn đợt cũ".'
-                    : 'Clear all exam records?',
-                  confirmLabel: isVi ? 'Xóa Sổ Điểm' : 'Clear',
-                  tone: 'danger'
-                });
-                if (ok) {
-                  onClearHistory();
-                }
-              }}
-              className="col-span-2 sm:col-span-1 px-3 py-2 min-h-[42px] sm:min-h-[40px] bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-300 text-xs font-bold rounded-xl transition flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
+              onClick={onDownloadZip}
+              className="px-2.5 py-1 min-h-[34px] bg-amber-100 hover:bg-amber-200 text-amber-950 border border-amber-300 text-xs font-bold rounded-lg shadow-2xs transition flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
+              title="Tải 1 file ZIP tự chia thư mục theo từng lớp và đặt tên ảnh theo SBD / Họ tên / Mã đề / Điểm"
             >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span>{isVi ? 'Xóa Sổ' : 'Clear'}</span>
+              <Package className="w-3.5 h-3.5 text-amber-800 shrink-0" />
+              <span className="truncate">{isVi ? 'Tải ZIP' : 'Export ZIP'}</span>
             </button>
-          )}
+
+            {onOpenRosterModal && (
+              <button
+                type="button"
+                onClick={onOpenRosterModal}
+                className={`px-2.5 py-1 min-h-[34px] border text-xs font-bold rounded-lg shadow-2xs transition flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 ${
+                  rosterCount > 0
+                    ? 'bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border-indigo-300'
+                    : 'bg-white hover:bg-slate-50 text-slate-800 border-slate-300'
+                }`}
+                title="Nhập danh sách lớp từ Excel/CSV để tự điền họ tên theo SBD"
+              >
+                <Users className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                <span>
+                  {isVi ? 'Danh sách HS' : 'Roster'}
+                  {rosterCount > 0 ? ` (${rosterCount})` : ''}
+                </span>
+              </button>
+            )}
+
+            <button
+              onClick={() => archiveInputRef.current?.click()}
+              disabled={isImporting}
+              className="px-2.5 py-1 min-h-[34px] bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-800 border border-slate-300 text-xs font-bold rounded-lg shadow-2xs transition flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
+              title="Tải lên tệp .ZIP hoặc .JSON kết quả đã lưu để xem lại và phúc khảo"
+            >
+              <Upload className="w-3.5 h-3.5 text-violet-600 shrink-0" />
+              <span className="truncate">{isImporting ? 'Đang nạp...' : (isVi ? 'Nhập ZIP' : 'Import')}</span>
+            </button>
+
+            <button
+              onClick={onExportToDrive}
+              className="px-2.5 py-1 min-h-[34px] bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 text-xs font-bold rounded-lg shadow-2xs transition flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
+              title="Đồng bộ toàn bộ bảng điểm và phiếu kết quả lên Google Drive của giáo viên"
+            >
+              <HardDrive className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+              <span className="truncate">{isVi ? 'Lưu Drive' : 'Sync Drive'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenArchiveModal}
+              className="px-2.5 py-1 min-h-[34px] bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 text-xs font-bold rounded-lg shadow-2xs transition flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
+              title="Lưu trữ ẩn đợt cũ, sao lưu ZIP riêng từng đợt, dọn ảnh hoặc xóa riêng từng đợt đã xong"
+            >
+              <FolderArchive className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+              <span className="truncate">{isVi ? 'Lưu trữ' : 'Archive'}</span>
+            </button>
+
+            {records.length > 0 && (
+              <button
+                onClick={async () => {
+                  const ok = await appConfirm({
+                    title: isVi ? 'Xóa toàn bộ Sổ Điểm?' : 'Clear all records?',
+                    message: isVi
+                      ? 'Thầy/Cô có chắc chắn muốn xóa toàn bộ lịch sử bài chấm không? Nếu chỉ muốn xóa một đợt cũ, hãy dùng nút "Lưu trữ & Dọn đợt cũ".'
+                      : 'Clear all exam records?',
+                    confirmLabel: isVi ? 'Xóa Sổ Điểm' : 'Clear',
+                    tone: 'danger'
+                  });
+                  if (ok) {
+                    onClearHistory();
+                  }
+                }}
+                className="px-2.5 py-1 min-h-[34px] bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-300 text-xs font-bold rounded-lg transition flex items-center justify-center gap-1 whitespace-nowrap shrink-0"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{isVi ? 'Xóa Sổ' : 'Clear'}</span>
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -414,23 +645,6 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
               })}
             </select>
           </div>
-          {errorCount > 0 && (
-            <button
-              type="button"
-              onClick={() => setOnlyErrors(prev => !prev)}
-              className={`min-h-[42px] sm:min-h-[36px] px-3 py-1.5 rounded-lg border text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition ${
-                effectiveOnlyErrors
-                  ? 'bg-rose-600 text-white border-rose-700 shadow-xs'
-                  : 'bg-rose-50 hover:bg-rose-100 text-rose-800 border-rose-300'
-              }`}
-              title="Lọc nhanh các bài bị lỗi / chưa chấm để chụp lại hoặc phúc khảo"
-            >
-              <AlertTriangle className="w-3.5 h-3.5" />
-              <span>
-                {isVi ? `Chỉ bài lỗi (${errorCount})` : `Errors only (${errorCount})`}
-              </span>
-            </button>
-          )}
         </div>
 
         <div className="relative w-full lg:w-64">
@@ -455,17 +669,92 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
         </div>
       </div>
 
+      {/* QUICK REVIEW FILTER BAR */}
+      {reviewCount > 0 && (
+        <div className="flex items-center gap-2 overflow-x-auto pb-1 -mt-1">
+          <button
+            type="button"
+            onClick={() => setReviewFilter('all')}
+            className={`shrink-0 min-h-[36px] sm:min-h-[32px] px-3 py-1 rounded-lg border text-xs font-bold transition ${
+              activeReviewFilter === 'all'
+                ? 'bg-slate-800 text-white border-slate-900 shadow-xs'
+                : 'bg-white hover:bg-slate-100 text-slate-700 border-slate-300'
+            }`}
+          >
+            {isVi ? `Tất cả (${classMatchedRecords.length})` : `All (${classMatchedRecords.length})`}
+          </button>
+          <button
+            type="button"
+            onClick={() => setReviewFilter(prev => (prev === 'review' ? 'all' : 'review'))}
+            className={`shrink-0 min-h-[36px] sm:min-h-[32px] px-3 py-1 rounded-lg border text-xs font-extrabold inline-flex items-center gap-1.5 transition ${
+              activeReviewFilter === 'review'
+                ? 'bg-amber-600 text-white border-amber-700 shadow-xs'
+                : 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300'
+            }`}
+          >
+            <AlertTriangle className="w-3.5 h-3.5" />
+            <span>{isVi ? `Cần kiểm tra (${reviewCount})` : `Needs review (${reviewCount})`}</span>
+          </button>
+          {errorCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setReviewFilter(prev => (prev === 'error' ? 'all' : 'error'))}
+              className={`shrink-0 min-h-[36px] sm:min-h-[32px] px-3 py-1 rounded-lg border text-xs font-extrabold transition ${
+                activeReviewFilter === 'error'
+                  ? 'bg-rose-600 text-white border-rose-700 shadow-xs'
+                  : 'bg-rose-50 hover:bg-rose-100 text-rose-800 border-rose-300'
+              }`}
+            >
+              {isVi ? `Lỗi / Chưa chấm (${errorCount})` : `Errors (${errorCount})`}
+            </button>
+          )}
+          {marksWarningCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setReviewFilter(prev => (prev === 'marks' ? 'all' : 'marks'))}
+              className={`shrink-0 min-h-[36px] sm:min-h-[32px] px-3 py-1 rounded-lg border text-xs font-bold transition ${
+                activeReviewFilter === 'marks'
+                  ? 'bg-orange-600 text-white border-orange-700 shadow-xs'
+                  : 'bg-orange-50 hover:bg-orange-100 text-orange-900 border-orange-300'
+              }`}
+            >
+              {isVi ? `Tô mờ / Trùng ô (${marksWarningCount})` : `Faint / Double (${marksWarningCount})`}
+            </button>
+          )}
+          {duplicateSbdCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setReviewFilter(prev => (prev === 'duplicate_sbd' ? 'all' : 'duplicate_sbd'))}
+              className={`shrink-0 min-h-[36px] sm:min-h-[32px] px-3 py-1 rounded-lg border text-xs font-bold transition ${
+                activeReviewFilter === 'duplicate_sbd'
+                  ? 'bg-indigo-600 text-white border-indigo-700 shadow-xs'
+                  : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border-indigo-300'
+              }`}
+            >
+              {isVi ? `Trùng SBD (${duplicateSbdCount})` : `Duplicate SBD (${duplicateSbdCount})`}
+            </button>
+          )}
+        </div>
+      )}
+
       {/* MOBILE CARD ROSTER (< md) */}
       <div className="md:hidden space-y-2.5">
         {filteredRecords.map((rec, idx) => {
-          const isErrorRecord = rec.gradingStatus === 'error';
+          const flags = flagsByRecordId.get(rec.id);
+          const isErrorRecord = Boolean(flags?.isError);
+          const isFlaggedWarning = !isErrorRecord && Boolean(flags?.needsReview);
+          const isLastReviewed = Boolean(lastReviewedRecordId && rec.id === lastReviewedRecordId);
           return (
           <div
             key={rec.id}
             className={`border rounded-xl p-3 space-y-2.5 shadow-xs ${
-              isErrorRecord
-                ? 'border-rose-300 bg-rose-50/70'
-                : 'border-slate-200 bg-slate-50/70'
+              isLastReviewed
+                ? 'ring-2 ring-indigo-500 border-indigo-400 bg-indigo-50/60'
+                : isErrorRecord
+                  ? 'border-rose-300 bg-rose-50/70'
+                  : isFlaggedWarning
+                    ? 'border-amber-300 bg-amber-50/40'
+                    : 'border-slate-200 bg-slate-50/70'
             }`}
           >
             <div className="flex items-start justify-between gap-2">
@@ -473,10 +762,30 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
                 <div className="flex items-center gap-1.5 flex-wrap">
                   <span className="text-[11px] font-bold text-slate-400">#{idx + 1}</span>
                   <span className="font-bold text-slate-900 text-sm truncate">{rec.studentName}</span>
+                  {isLastReviewed && (
+                    <span className="text-[10px] bg-indigo-600 text-white font-extrabold px-1.5 py-0.5 rounded">
+                      Vừa xem
+                    </span>
+                  )}
                   {isErrorRecord && (
                     <span className="inline-flex items-center gap-1 text-[10px] bg-rose-600 text-white font-extrabold px-1.5 py-0.5 rounded">
                       <AlertTriangle className="w-3 h-3" />
                       <span>Lỗi / Chưa chấm</span>
+                    </span>
+                  )}
+                  {flags?.hasMultiple && (
+                    <span className="text-[10px] bg-orange-100 text-orange-900 border border-orange-300 font-bold px-1.5 py-0.5 rounded">
+                      Tô trùng
+                    </span>
+                  )}
+                  {flags?.hasDoubtful && (
+                    <span className="text-[10px] bg-amber-100 text-amber-900 border border-amber-300 font-bold px-1.5 py-0.5 rounded">
+                      Tô mờ
+                    </span>
+                  )}
+                  {flags?.isDuplicateSbd && (
+                    <span className="text-[10px] bg-indigo-100 text-indigo-800 border border-indigo-300 font-bold px-1.5 py-0.5 rounded">
+                      Trùng SBD
                     </span>
                   )}
                   {rec.studentId && (
@@ -520,50 +829,54 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
               </span>
             </div>
 
-            <div className="pt-2 border-t border-slate-200/80 grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
-              {onRetakeRecord && (
+            <div className="pt-2 border-t border-slate-200/80 flex items-center gap-1.5">
+              {isErrorRecord && onRetakeRecord ? (
                 <button
                   onClick={() => onRetakeRecord(rec)}
-                  className={`min-h-[42px] py-2 px-2.5 text-xs rounded-xl font-bold transition inline-flex items-center justify-center gap-1.5 ${
-                    isErrorRecord
-                      ? 'bg-rose-600 hover:bg-rose-700 text-white shadow-xs'
-                      : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-300'
-                  }`}
+                  className="flex-1 min-h-[42px] py-2 px-2.5 text-xs bg-rose-600 hover:bg-rose-700 text-white shadow-xs rounded-xl font-bold transition inline-flex items-center justify-center gap-1.5"
                 >
                   <Camera className="w-4 h-4 shrink-0" />
                   <span>Chụp lại</span>
                 </button>
+              ) : (
+                <button
+                  onClick={() => onViewRecord(rec, filteredRecordIds)}
+                  className="flex-1 min-h-[42px] py-2 px-2.5 text-xs bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 rounded-xl font-bold transition inline-flex items-center justify-center gap-1.5"
+                >
+                  <Eye className="w-4 h-4 shrink-0 text-indigo-600" />
+                  <span>Xem ảnh</span>
+                </button>
               )}
               <button
                 onClick={() => onRegradeRecord(rec, filteredRecordIds)}
-                className="min-h-[42px] py-2 px-2.5 text-xs bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 rounded-xl font-bold transition inline-flex items-center justify-center gap-1.5"
+                className="flex-1 min-h-[42px] py-2 px-2.5 text-xs bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 rounded-xl font-bold transition inline-flex items-center justify-center gap-1.5"
               >
                 <Edit3 className="w-4 h-4 shrink-0" />
                 <span>Phúc khảo</span>
               </button>
               <button
                 onClick={() => onViewScorecard(rec)}
-                className="min-h-[42px] py-2 px-2.5 text-xs bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 rounded-xl font-bold transition inline-flex items-center justify-center gap-1.5"
+                className="min-h-[42px] min-w-[42px] px-2.5 text-xs bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 rounded-xl font-bold transition inline-flex items-center justify-center gap-1 shrink-0"
+                title="Xem phiếu điểm"
               >
                 <FileText className="w-4 h-4 shrink-0" />
-                <span>Phiếu Điểm</span>
               </button>
-              <div className="flex items-center gap-2">
+              {!isErrorRecord && onRetakeRecord && (
                 <button
-                  onClick={() => onViewRecord(rec, filteredRecordIds)}
-                  className="flex-1 min-h-[42px] py-2 px-3 text-xs bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 rounded-xl font-semibold transition inline-flex items-center justify-center gap-1.5"
+                  onClick={() => onRetakeRecord(rec)}
+                  className="min-h-[42px] min-w-[42px] p-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-300 rounded-xl transition inline-flex items-center justify-center shrink-0"
+                  title="Chụp lại bài này"
                 >
-                  <Eye className="w-4 h-4 shrink-0" />
-                  <span>Ảnh</span>
+                  <Camera className="w-4 h-4" />
                 </button>
-                <button
-                  onClick={() => onDeleteRecord(rec.id)}
-                  className="min-h-[42px] min-w-[42px] p-2 bg-white hover:bg-rose-50 text-slate-500 hover:text-rose-600 border border-slate-300 rounded-xl transition inline-flex items-center justify-center shrink-0"
-                  title="Xóa bài này"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
-              </div>
+              )}
+              <button
+                onClick={() => onDeleteRecord(rec.id)}
+                className="min-h-[42px] min-w-[42px] p-2 bg-white hover:bg-rose-50 text-slate-500 hover:text-rose-600 border border-slate-300 rounded-xl transition inline-flex items-center justify-center shrink-0"
+                title="Xóa bài này"
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
             </div>
           </div>
           );
@@ -608,16 +921,32 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
               const p2Str = formatRecordPartScore(rec, 2, recTmpl, 'đ');
               const p3Str = formatRecordPartScore(rec, 3, recTmpl, 'đ');
               const p4Str = formatRecordPartScore(rec, 4, recTmpl, 'đ');
-              const isErrorRecord = rec.gradingStatus === 'error';
+              const flags = flagsByRecordId.get(rec.id);
+              const isErrorRecord = Boolean(flags?.isError);
+              const isFlaggedWarning = !isErrorRecord && Boolean(flags?.needsReview);
+              const isLastReviewed = Boolean(lastReviewedRecordId && rec.id === lastReviewedRecordId);
               return (
               <tr
                 key={rec.id}
-                className={`transition ${isErrorRecord ? 'bg-rose-50/70 hover:bg-rose-50' : 'hover:bg-slate-50'}`}
+                className={`transition ${
+                  isLastReviewed
+                    ? 'bg-indigo-50/80 ring-1 ring-inset ring-indigo-400 hover:bg-indigo-50'
+                    : isErrorRecord
+                      ? 'bg-rose-50/70 hover:bg-rose-50'
+                      : isFlaggedWarning
+                        ? 'bg-amber-50/40 hover:bg-amber-50/70'
+                        : 'hover:bg-slate-50'
+                }`}
               >
                 <td className="py-3 px-3 font-semibold text-slate-600 tabular-nums">{idx + 1}</td>
                 <td className="py-3 px-3 font-bold text-slate-900">
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <span>{rec.studentName}</span>
+                    {isLastReviewed && (
+                      <span className="text-[10px] bg-indigo-600 text-white font-extrabold px-1.5 py-0.5 rounded">
+                        Vừa xem
+                      </span>
+                    )}
                     {isErrorRecord && (
                       <span
                         className="inline-flex items-center gap-1 text-[10px] bg-rose-600 text-white font-extrabold px-1.5 py-0.5 rounded"
@@ -625,6 +954,21 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
                       >
                         <AlertTriangle className="w-3 h-3" />
                         <span>Lỗi / Chưa chấm</span>
+                      </span>
+                    )}
+                    {flags?.hasMultiple && (
+                      <span className="text-[10px] bg-orange-100 text-orange-900 border border-orange-300 font-bold px-1.5 py-0.5 rounded">
+                        Tô trùng
+                      </span>
+                    )}
+                    {flags?.hasDoubtful && (
+                      <span className="text-[10px] bg-amber-100 text-amber-900 border border-amber-300 font-bold px-1.5 py-0.5 rounded">
+                        Tô mờ
+                      </span>
+                    )}
+                    {flags?.isDuplicateSbd && (
+                      <span className="text-[10px] bg-indigo-100 text-indigo-800 border border-indigo-300 font-bold px-1.5 py-0.5 rounded">
+                        Trùng SBD
                       </span>
                     )}
                     {rec.studentId && (

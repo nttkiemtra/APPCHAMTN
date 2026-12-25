@@ -11,7 +11,9 @@ import {
   Upload,
   CheckCircle2,
   AlertTriangle,
-  Info
+  Info,
+  MonitorSmartphone,
+  Activity
 } from 'lucide-react';
 import {
   CloudSyncProgressInfo,
@@ -57,6 +59,12 @@ interface SecurityTabProps {
   } | null>;
   onOpenHistory?: () => void;
   onRequireAuth?: () => void;
+  activeDeviceLabel?: string;
+  isCurrentDeviceOwner?: boolean;
+  lastHeartbeatAtMs?: number | null;
+  autoSyncEnabled?: boolean;
+  onToggleAutoSync?: (enabled: boolean) => void;
+  lastSyncedAt?: string | null;
 }
 
 export const SecurityTab: React.FC<SecurityTabProps> = ({
@@ -72,7 +80,13 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
   onSyncToCloud,
   onRestoreFromCloud,
   onOpenHistory,
-  onRequireAuth
+  onRequireAuth,
+  activeDeviceLabel,
+  isCurrentDeviceOwner = true,
+  lastHeartbeatAtMs = null,
+  autoSyncEnabled = true,
+  onToggleAutoSync,
+  lastSyncedAt = null
 }) => {
   const isVi = language === 'vi';
   const [pinInput, setPinInput] = useState(userProfile?.twoFactorPin || '1234');
@@ -363,23 +377,129 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
 
       {/* CLOUD FIRESTORE & GOOGLE DRIVE AUTO SYNC */}
       <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 sm:p-6 space-y-4">
-        <div className="flex items-center justify-between pb-3 border-b border-slate-200">
-          <div className="flex items-center gap-2.5">
-            <div className="w-10 h-10 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-600 flex items-center justify-center">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-200">
+          <div className="flex items-start sm:items-center gap-2.5 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-600 flex items-center justify-center shrink-0">
               <Cloud className="w-5 h-5 text-indigo-600" />
             </div>
-            <div>
+            <div className="min-w-0">
               <h2 className="text-base font-bold text-slate-800">
-                {isVi ? 'Đồng Bộ & Khôi Phục Trên Google Drive Cá Nhân' : 'Personal Google Drive Sync & Restore'}
+                {isVi ? 'Phiên Thiết Bị & Đồng Bộ Tự Động (Auto-Sync)' : 'Active Session & Auto-Sync'}
               </h2>
               <p className="text-xs text-slate-500">
                 {isVi
-                  ? 'Lưu 100% đợt chấm, đáp án, điểm số và ảnh bài thi (<120KB) vào thư mục OMR_Data_Sync / Đợt chấm / Lớp trên Google Drive của bạn (không tốn dung lượng Cloud Firebase).'
-                  : 'Store 100% of sessions, answer keys, scores, and compressed exam images inside OMR_Data_Sync / Session / Class on your personal Google Drive.'}
+                  ? 'Tự động đồng bộ đợt chấm, đáp án, điểm số và ảnh bài thi (<120KB) giữa Google Drive (OMR_Data_Sync) và Cloud Firestore theo cơ chế khóa phiên đơn thiết bị.'
+                  : 'Automatically sync sessions, answer keys, scores, and exam images across Google Drive and Firestore with single-device session locking.'}
               </p>
             </div>
           </div>
+
+          {onToggleAutoSync && (
+            <div className="flex items-center justify-between sm:justify-end gap-2.5 shrink-0 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
+              <div className="text-left sm:text-right">
+                <div className="text-xs font-bold text-slate-800">
+                  {isVi ? 'Tự động đồng bộ' : 'Auto-Sync'}
+                </div>
+                <div className="text-[10px] text-slate-500">
+                  {autoSyncEnabled
+                    ? isVi
+                      ? 'Đang bật (đẩy ngầm)'
+                      : 'Enabled (background)'
+                    : isVi
+                      ? 'Đang tắt (thủ công)'
+                      : 'Disabled (manual)'}
+                </div>
+              </div>
+              <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                <input
+                  type="checkbox"
+                  checked={autoSyncEnabled}
+                  onChange={e => onToggleAutoSync(e.target.checked)}
+                  className="sr-only peer"
+                />
+                <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-indigo-600"></div>
+              </label>
+            </div>
+          )}
         </div>
+
+        {/* Active Session Lock & Heartbeat Info */}
+        {userProfile && canGrade && (
+          <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+            <div className="flex items-start sm:items-center gap-2.5 min-w-0">
+              <div
+                className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 border ${
+                  isCurrentDeviceOwner
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-600'
+                    : 'bg-amber-50 border-amber-200 text-amber-600'
+                }`}
+              >
+                <MonitorSmartphone className="w-4 h-4" />
+              </div>
+              <div className="min-w-0 space-y-0.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-bold text-slate-800">
+                    {isVi ? 'Thiết bị đang giữ phiên:' : 'Active session device:'}
+                  </span>
+                  <span className="font-bold text-indigo-700 truncate">
+                    {activeDeviceLabel || (isVi ? 'Trình duyệt này' : 'This browser')}
+                  </span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                      isCurrentDeviceOwner
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : 'bg-amber-100 text-amber-800'
+                    }`}
+                  >
+                    {isCurrentDeviceOwner
+                      ? isVi
+                        ? 'Máy hiện tại'
+                        : 'This device'
+                      : isVi
+                        ? 'Thiết bị khác'
+                        : 'Other device'}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-500">
+                  <span className="inline-flex items-center gap-1">
+                    <Activity className="w-3 h-3 text-emerald-500" />
+                    <span>
+                      {isVi ? 'Heartbeat gần nhất:' : 'Last heartbeat:'}{' '}
+                      <strong className="text-slate-700 font-mono">
+                        {lastHeartbeatAtMs
+                          ? new Date(lastHeartbeatAtMs).toLocaleTimeString('vi-VN', {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                              second: '2-digit'
+                            })
+                          : isVi
+                            ? 'Chưa có'
+                            : 'N/A'}
+                      </strong>
+                    </span>
+                  </span>
+                  {lastSyncedAt && (
+                    <span>
+                      {isVi ? 'Đồng bộ gần nhất:' : 'Last synced:'}{' '}
+                      <strong className="text-slate-700 font-mono">
+                        {new Date(lastSyncedAt).toLocaleString('vi-VN', {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                          second: '2-digit',
+                          day: '2-digit',
+                          month: '2-digit'
+                        })}
+                      </strong>
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+            <div className="text-[11px] text-slate-500 sm:text-right shrink-0">
+              {isVi ? 'Khóa đơn thiết bị (heartbeat 45s / TTL 2 phút)' : 'Single-device lock (45s beat / 2m TTL)'}
+            </div>
+          </div>
+        )}
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
           {/* 100% Personal Google Drive Sync + Restore */}

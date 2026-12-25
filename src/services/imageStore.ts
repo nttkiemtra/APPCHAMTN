@@ -8,10 +8,27 @@ const DB_NAME = 'omr_image_store_v1';
 const STORE_NAME = 'sheet_images';
 const DB_VERSION = 1;
 const KEY_SEP = '::';
+const CLEAN_PREFIX = 'clean::';
 
 let dbPromise: Promise<IDBDatabase> | null = null;
 let activeNamespace = 'guest';
+let idbHealthy = true;
+const MAX_MEMORY_IMAGES_WHEN_IDB_HEALTHY = 25;
 const memoryFallback = new Map<string, string>();
+
+function cacheImageInMemory(scopedKey: string, dataUrl: string): void {
+  if (memoryFallback.has(scopedKey)) {
+    memoryFallback.delete(scopedKey);
+  }
+  memoryFallback.set(scopedKey, dataUrl);
+  // Keep RAM footprint bounded on mobile when IndexedDB persists all sheets on disk
+  if (idbHealthy && memoryFallback.size > MAX_MEMORY_IMAGES_WHEN_IDB_HEALTHY) {
+    const oldestKey = memoryFallback.keys().next().value;
+    if (oldestKey !== undefined) {
+      memoryFallback.delete(oldestKey);
+    }
+  }
+}
 
 function normalizeNamespace(ns?: string | null): string {
   const cleaned = (ns || '').trim().toLowerCase();
@@ -21,6 +38,10 @@ function normalizeNamespace(ns?: string | null): string {
 
 function toScopedKey(recordId: string, namespace: string = activeNamespace): string {
   return `${namespace}${KEY_SEP}${recordId}`;
+}
+
+function toCleanScopedKey(recordId: string, namespace: string = activeNamespace): string {
+  return `${namespace}${KEY_SEP}${CLEAN_PREFIX}${recordId}`;
 }
 
 export function setActiveImageStoreNamespace(namespace?: string | null): void {
@@ -50,19 +71,23 @@ function getDb(): Promise<IDBDatabase> {
       };
 
       request.onsuccess = () => {
+        idbHealthy = true;
         resolve(request.result);
       };
 
       request.onerror = () => {
+        idbHealthy = false;
         console.warn('IndexedDB failed to open, falling back to memory store:', request.error);
         reject(request.error);
       };
     } catch (err) {
+      idbHealthy = false;
       console.warn('IndexedDB initialization exception, using fallback:', err);
       reject(err);
     }
   }).catch((err) => {
     // Return null-like state or reject
+    idbHealthy = false;
     dbPromise = null;
     throw err;
   });
@@ -127,8 +152,8 @@ export async function saveProofImage(recordId: string, dataUrl: string): Promise
 
   const scopedKey = toScopedKey(recordId);
 
-  // Cache in memory for instant synchronous lookup
-  memoryFallback.set(scopedKey, dataUrl);
+  // Cache in bounded LRU memory for instant lookup without bloating mobile RAM
+  cacheImageInMemory(scopedKey, dataUrl);
 
   try {
     const db = await getDb();
@@ -155,9 +180,13 @@ export async function getProofImage(recordId: string): Promise<string | null> {
 
   const scopedKey = toScopedKey(recordId);
 
-  // Check memory cache first
+  // Check LRU memory cache first and refresh recency
   if (memoryFallback.has(scopedKey)) {
-    return memoryFallback.get(scopedKey) || null;
+    const cached = memoryFallback.get(scopedKey) || null;
+    if (cached) {
+      cacheImageInMemory(scopedKey, cached);
+    }
+    return cached;
   }
 
   try {
@@ -169,7 +198,7 @@ export async function getProofImage(recordId: string): Promise<string | null> {
       req.onsuccess = () => {
         const result = req.result as string | undefined;
         if (result) {
-          memoryFallback.set(scopedKey, result);
+          cacheImageInMemory(scopedKey, result);
           resolve(result);
         } else {
           resolve(null);
@@ -185,19 +214,112 @@ export async function getProofImage(recordId: string): Promise<string | null> {
 }
 
 /**
+ * Checks whether an annotated proof image is already cached locally for the active Gmail namespace
+ */
+export async function hasProofImage(recordId: string): Promise<boolean> {
+  const img = await getProofImage(recordId);
+  return Boolean(img);
+}
+
+/**
  * Delete an image from storage strictly within the active Gmail namespace
  */
 export async function deleteProofImage(recordId: string): Promise<void> {
   if (!recordId || activeNamespace === 'guest') return;
   const scopedKey = toScopedKey(recordId);
+  const cleanKey = toCleanScopedKey(recordId);
   memoryFallback.delete(scopedKey);
+  memoryFallback.delete(cleanKey);
 
   try {
     const db = await getDb();
     return new Promise((resolve) => {
       const tx = db.transaction(STORE_NAME, 'readwrite');
       const store = tx.objectStore(STORE_NAME);
-      const req = store.delete(scopedKey);
+      store.delete(scopedKey);
+      store.delete(cleanKey);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  } catch {
+    // Ignore
+  }
+}
+
+/**
+ * Save a clean unannotated warped sheet image (used selectively for error/doubtful papers)
+ */
+export async function saveCleanSheetImage(recordId: string, dataUrl: string): Promise<void> {
+  if (!recordId || !dataUrl || activeNamespace === 'guest') return;
+  const scopedKey = toCleanScopedKey(recordId);
+  cacheImageInMemory(scopedKey, dataUrl);
+
+  try {
+    const db = await getDb();
+    return new Promise((resolve) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      const store = tx.objectStore(STORE_NAME);
+      const req = store.put(dataUrl, scopedKey);
+      req.onsuccess = () => resolve();
+      req.onerror = () => {
+        console.warn('Failed to put clean original image into IndexedDB:', req.error);
+        resolve();
+      };
+    });
+  } catch {
+    // Memory fallback already has it
+  }
+}
+
+/**
+ * Retrieve a clean unannotated warped sheet image if one was stored for this record
+ */
+export async function getCleanSheetImage(recordId: string): Promise<string | null> {
+  if (!recordId || activeNamespace === 'guest') return null;
+  const scopedKey = toCleanScopedKey(recordId);
+
+  if (memoryFallback.has(scopedKey)) {
+    const cached = memoryFallback.get(scopedKey) || null;
+    if (cached) cacheImageInMemory(scopedKey, cached);
+    return cached;
+  }
+
+  try {
+    const db = await getDb();
+    return new Promise((resolve) => {
+      const tx = db.transaction(STORE_NAME, 'readonly');
+      const store = tx.objectStore(STORE_NAME);
+      const req = store.get(scopedKey);
+      req.onsuccess = () => {
+        const result = req.result as string | undefined;
+        if (result) {
+          cacheImageInMemory(scopedKey, result);
+          resolve(result);
+        } else {
+          resolve(null);
+        }
+      };
+      req.onerror = () => resolve(null);
+    });
+  } catch {
+    return memoryFallback.get(scopedKey) || null;
+  }
+}
+
+/**
+ * Delete a clean unannotated sheet image for a record ID
+ */
+export async function deleteCleanSheetImage(recordId: string): Promise<void> {
+  if (!recordId || activeNamespace === 'guest') return;
+  const cleanKey = toCleanScopedKey(recordId);
+  memoryFallback.delete(cleanKey);
+
+  try {
+    const db = await getDb();
+    return new Promise((resolve) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      const store = tx.objectStore(STORE_NAME);
+      const req = store.delete(cleanKey);
       req.onsuccess = () => resolve();
       req.onerror = () => resolve();
     });
@@ -211,7 +333,7 @@ export async function deleteProofImage(recordId: string): Promise<void> {
  */
 export async function deleteProofImages(recordIds: string[]): Promise<void> {
   if (!recordIds || recordIds.length === 0 || activeNamespace === 'guest') return;
-  const scopedKeys = recordIds.map(id => toScopedKey(id));
+  const scopedKeys = recordIds.flatMap(id => [toScopedKey(id), toCleanScopedKey(id)]);
   for (const key of scopedKeys) {
     memoryFallback.delete(key);
   }
@@ -280,7 +402,7 @@ export async function getAllStoredProofImageIds(): Promise<Set<string>> {
   for (const key of memoryFallback.keys()) {
     if (key.startsWith(prefix)) {
       const recId = key.slice(prefix.length);
-      if (recId) ids.add(recId);
+      if (recId && !recId.startsWith(CLEAN_PREFIX)) ids.add(recId);
     }
   }
 
@@ -299,7 +421,7 @@ export async function getAllStoredProofImageIds(): Promise<Set<string>> {
     idbKeys.forEach(k => {
       if (k.startsWith(prefix)) {
         const recId = k.slice(prefix.length);
-        if (recId) ids.add(recId);
+        if (recId && !recId.startsWith(CLEAN_PREFIX)) ids.add(recId);
       }
     });
   } catch {
@@ -382,16 +504,16 @@ function loadDrawableImage(
 }
 
 /**
- * Compress an exam sheet image to JPEG (maxWidth 1100px, quality 0.65, guaranteed <= 120KB)
- * so handwriting, SBD, and OMR bubble fills remain clear while keeping Google Drive sync fast.
+ * Compress an exam sheet image to JPEG (maxWidth 1100px, quality 0.82, guaranteed <= 180KB)
+ * so handwriting, SBD, and OMR bubble fills stay crisp while keeping Google Drive sync fast.
  */
 export async function compressExamImage(
   source: string | HTMLCanvasElement | HTMLImageElement | Blob,
   options?: { maxWidth?: number; quality?: number; maxBytes?: number }
 ): Promise<{ blob: Blob; dataUrl: string; sizeBytes: number }> {
   const maxWidth = options?.maxWidth ?? 1100;
-  const quality = options?.quality ?? 0.65;
-  const maxBytes = options?.maxBytes ?? 120 * 1024;
+  const quality = options?.quality ?? 0.82;
+  const maxBytes = options?.maxBytes ?? 180 * 1024;
 
   const loaded = await loadDrawableImage(source);
   try {
@@ -417,8 +539,8 @@ export async function compressExamImage(
     let canvas = drawToCanvas(maxWidth);
     let blob = await canvasToJpegBlob(canvas, quality);
 
-    // Step down quality cleanly only if the primary 0.65 output exceeds maxBytes (120KB)
-    const fallbackQualities = [0.56, 0.48];
+    // Step down quality gently only if the primary output exceeds maxBytes (180KB)
+    const fallbackQualities = [0.74, 0.66];
     for (const q of fallbackQualities) {
       if (blob.size <= maxBytes) break;
       if (q < quality) {
@@ -427,11 +549,11 @@ export async function compressExamImage(
     }
 
     // Final width cap fallback if image is unusually dense (e.g., complex dark scan)
-    if (blob.size > maxBytes && maxWidth > 960) {
-      canvas = drawToCanvas(960);
-      blob = await canvasToJpegBlob(canvas, 0.5);
+    if (blob.size > maxBytes && maxWidth > 980) {
+      canvas = drawToCanvas(980);
+      blob = await canvasToJpegBlob(canvas, 0.62);
       if (blob.size > maxBytes) {
-        blob = await canvasToJpegBlob(canvas, 0.42);
+        blob = await canvasToJpegBlob(canvas, 0.54);
       }
     }
 

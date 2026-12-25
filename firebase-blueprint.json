@@ -12,7 +12,11 @@
         "twoFactorEnabled": { "type": "boolean" },
         "role": { "type": "string", "enum": ["teacher", "admin"] },
         "createdAt": { "type": "string", "maxLength": 64 },
-        "updatedAt": { "type": "string", "maxLength": 64 }
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "activeDeviceId": { "type": "string", "maxLength": 128 },
+        "activeDeviceLabel": { "type": "string", "maxLength": 128 },
+        "activeSessionUpdatedAt": { "type": "string", "format": "date-time", "description": "Firestore serverTimestamp heartbeat for active device session" },
+        "sessionVersion": { "type": "number" }
       },
       "required": ["userId", "email"]
     },
@@ -40,7 +44,9 @@
         "answerKeyConfiguredByTemplate": { "type": "object" },
         "scoringByTemplate": { "type": "object" },
         "createdAt": { "type": "string", "maxLength": 64 },
-        "updatedAt": { "type": "string", "maxLength": 64 }
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "deviceId": { "type": "string", "maxLength": 128 },
+        "syncVersion": { "type": "number" }
       },
       "required": ["id", "teacherId", "name"]
     },
@@ -75,7 +81,11 @@
         "sheetFingerprint": { "type": "string", "maxLength": 256 },
         "gradingStatus": { "type": "string", "enum": ["ok", "error"] },
         "gradingError": { "type": "string", "maxLength": 512 },
-        "updatedAt": { "type": "string", "maxLength": 64 }
+        "hasDoubtfulMarks": { "type": "boolean" },
+        "hasMultipleMarks": { "type": "boolean" },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "deviceId": { "type": "string", "maxLength": 128 },
+        "syncVersion": { "type": "number" }
       },
       "required": ["id", "sessionId", "teacherId", "studentName", "totalScore"]
     },
@@ -97,6 +107,40 @@
         "addedBy": { "type": "string", "maxLength": 256 }
       },
       "required": ["id", "email", "displayName", "role", "startDate", "endDate", "status"]
+    },
+    "adminAuditLog": {
+      "title": "AdminAuditLog",
+      "description": "Immutable basic audit log for admin member management actions",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "action": {
+          "type": "string",
+          "enum": ["add_member", "extend_member", "lock_member", "unlock_member", "change_role", "delete_member"]
+        },
+        "actorEmail": { "type": "string", "maxLength": 256 },
+        "actorName": { "type": "string", "maxLength": 128 },
+        "targetEmail": { "type": "string", "maxLength": 256 },
+        "targetName": { "type": "string", "maxLength": 128 },
+        "summary": { "type": "string", "maxLength": 512 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "action", "actorEmail", "actorName", "targetEmail", "targetName", "summary", "createdAt"]
+    },
+    "templateOverride": {
+      "title": "TemplateOverride",
+      "description": "Global template name and metadata override editable strictly by the Super Admin (nttkiemtra@gmail.com)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 128 },
+        "gradeLevel": { "type": "string", "maxLength": 128 },
+        "badge": { "type": "string", "maxLength": 48 },
+        "description": { "type": "string", "maxLength": 512 },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "updatedBy": { "type": "string", "maxLength": 256 }
+      },
+      "required": ["id", "name", "updatedAt", "updatedBy"]
     }
   },
   "firestore": {
@@ -115,6 +159,14 @@
     "/members/{memberId}": {
       "schema": "appMember",
       "description": "Whitelist of authorized teachers and admins managed strictly by admins"
+    },
+    "/adminLogs/{logId}": {
+      "schema": "adminAuditLog",
+      "description": "Immutable audit log of member management actions readable/creatable only by admins"
+    },
+    "/templateOverrides/{templateId}": {
+      "schema": "templateOverride",
+      "description": "Shared template name and metadata overrides writable only by Super Admin (nttkiemtra@gmail.com)"
     }
   }
 }

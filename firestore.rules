@@ -21,7 +21,7 @@ service cloud.firestore {
     }
 
     function callerMemberId() {
-      return callerEmail().replace('[^a-z0-9]', '_');
+      return callerEmail().split('[^a-z0-9]').join('_');
     }
 
     function isRootAdmin() {
@@ -52,6 +52,22 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/sessions/$(sessionId)).data.teacherId == request.auth.uid;
     }
 
+    function isActiveSessionDeviceFor(userData) {
+      return !('activeDeviceId' in userData)
+        || userData.activeDeviceId == null
+        || userData.activeDeviceId == ''
+        || (
+          'deviceId' in request.resource.data
+          && request.resource.data.deviceId is string
+          && request.resource.data.deviceId == userData.activeDeviceId
+        );
+    }
+
+    function isActiveSessionDevice() {
+      return !exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        || isActiveSessionDeviceFor(get(/databases/$(database)/documents/users/$(request.auth.uid)).data);
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -68,7 +84,8 @@ service cloud.firestore {
       return data.keys().hasAll(['userId', 'email'])
         && data.keys().hasOnly([
           'userId', 'email', 'displayName', 'photoURL', 'role',
-          'twoFactorEnabled', 'createdAt', 'updatedAt'
+          'twoFactorEnabled', 'createdAt', 'updatedAt',
+          'activeDeviceId', 'activeDeviceLabel', 'activeSessionUpdatedAt', 'sessionVersion'
         ])
         && data.userId == userId
         && data.email is string && data.email.size() > 0 && data.email.size() <= 256
@@ -77,7 +94,11 @@ service cloud.firestore {
         && (!('role' in data) || (data.role in ['teacher', 'admin']))
         && (!('twoFactorEnabled' in data) || (data.twoFactorEnabled is bool))
         && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64))
-        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64))
+        && (!('activeDeviceId' in data) || data.activeDeviceId == null || (data.activeDeviceId is string && data.activeDeviceId.size() <= 128))
+        && (!('activeDeviceLabel' in data) || data.activeDeviceLabel == null || (data.activeDeviceLabel is string && data.activeDeviceLabel.size() <= 128))
+        && (!('activeSessionUpdatedAt' in data) || data.activeSessionUpdatedAt == null || data.activeSessionUpdatedAt is timestamp || (data.activeSessionUpdatedAt is string && data.activeSessionUpdatedAt.size() <= 64))
+        && (!('sessionVersion' in data) || (data.sessionVersion is number && data.sessionVersion >= 0 && data.sessionVersion <= 100000000));
     }
 
     function isValidSession(data) {
@@ -87,7 +108,8 @@ service cloud.firestore {
           'templateId', 'defaultCode', 'createdAt', 'updatedAt', 'teacherId',
           'totalGraded', 'answerKeys', 'answerKeyConfigured',
           'answerKeysByTemplate', 'answerKeyConfiguredByTemplate',
-          'scoringByTemplate', 'academicYear', 'semester', 'isArchived'
+          'scoringByTemplate', 'academicYear', 'semester', 'isArchived',
+          'deviceId', 'syncVersion'
         ])
         && data.id is string && data.id.size() > 0 && data.id.size() <= 128
         && (!('cloudDocId' in data) || isValidId(data.cloudDocId))
@@ -112,7 +134,9 @@ service cloud.firestore {
         && (!('answerKeyConfiguredByTemplate' in data) || (data.answerKeyConfiguredByTemplate is map))
         && (!('scoringByTemplate' in data) || (data.scoringByTemplate is map))
         && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64))
-        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64))
+        && (!('deviceId' in data) || (data.deviceId is string && data.deviceId.size() <= 128))
+        && (!('syncVersion' in data) || (data.syncVersion is number && data.syncVersion >= 0 && data.syncVersion <= 100000000));
     }
 
     function isValidAiFeedbackMap(fb) {
@@ -131,7 +155,8 @@ service cloud.firestore {
           'teacherId', 'studentName', 'studentId', 'className', 'examCode',
           'scoreP1', 'scoreP2', 'scoreP3', 'scoreP4', 'totalScore',
           'annotatedImgData', 'breakdownP1', 'breakdownP2', 'breakdownP3', 'breakdownP4',
-          'aiFeedback', 'syncedToCloud', 'driveFileId', 'sheetFingerprint', 'gradingStatus', 'gradingError', 'updatedAt'
+          'aiFeedback', 'syncedToCloud', 'driveFileId', 'sheetFingerprint', 'gradingStatus', 'gradingError', 'hasDoubtfulMarks', 'hasMultipleMarks', 'updatedAt',
+          'deviceId', 'syncVersion'
         ])
         && data.id is string && data.id.size() > 0 && data.id.size() <= 128 && data.id == submissionId
         && data.teacherId == request.auth.uid
@@ -140,6 +165,8 @@ service cloud.firestore {
         && (!('sessionName' in data) || (data.sessionName is string && data.sessionName.size() <= 256))
         && (!('timestamp' in data) || (data.timestamp is string && data.timestamp.size() <= 64))
         && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64))
+        && (!('deviceId' in data) || (data.deviceId is string && data.deviceId.size() <= 128))
+        && (!('syncVersion' in data) || (data.syncVersion is number && data.syncVersion >= 0 && data.syncVersion <= 100000000))
         && data.studentName is string && data.studentName.size() > 0 && data.studentName.size() <= 128
         && (!('studentId' in data) || (data.studentId is string && data.studentId.size() <= 64))
         && (!('className' in data) || (data.className is string && data.className.size() <= 64))
@@ -159,6 +186,8 @@ service cloud.firestore {
         && (!('sheetFingerprint' in data) || (data.sheetFingerprint is string && data.sheetFingerprint.size() <= 256))
         && (!('gradingStatus' in data) || (data.gradingStatus in ['ok', 'error']))
         && (!('gradingError' in data) || (data.gradingError is string && data.gradingError.size() <= 512))
+        && (!('hasDoubtfulMarks' in data) || (data.hasDoubtfulMarks is bool))
+        && (!('hasMultipleMarks' in data) || (data.hasMultipleMarks is bool))
         && (!('aiFeedback' in data) || (data.aiFeedback is string && data.aiFeedback.size() <= 2048) || isValidAiFeedbackMap(data.aiFeedback));
     }
 
@@ -181,6 +210,37 @@ service cloud.firestore {
         && (!('addedBy' in data) || (data.addedBy is string && data.addedBy.size() <= 256));
     }
 
+    function isValidAdminLog(data, logId) {
+      return data.keys().hasAll([
+          'id', 'action', 'actorEmail', 'actorName', 'targetEmail', 'targetName', 'summary', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'action', 'actorEmail', 'actorName', 'targetEmail', 'targetName', 'summary', 'createdAt'
+        ])
+        && data.id is string && data.id == logId && isValidId(data.id)
+        && data.action in [
+          'add_member', 'extend_member', 'lock_member', 'unlock_member', 'change_role', 'delete_member'
+        ]
+        && data.actorEmail is string && data.actorEmail == callerEmail() && data.actorEmail.size() <= 256
+        && data.actorName is string && data.actorName.size() > 0 && data.actorName.size() <= 128
+        && data.targetEmail is string && data.targetEmail.size() > 0 && data.targetEmail.size() <= 256
+        && data.targetName is string && data.targetName.size() > 0 && data.targetName.size() <= 128
+        && data.summary is string && data.summary.size() > 0 && data.summary.size() <= 512
+        && data.createdAt is string && data.createdAt.size() > 0 && data.createdAt.size() <= 64;
+    }
+
+    function isValidTemplateOverride(data, templateId) {
+      return data.keys().hasAll(['id', 'name', 'updatedAt', 'updatedBy'])
+        && data.keys().hasOnly(['id', 'name', 'gradeLevel', 'badge', 'description', 'updatedAt', 'updatedBy'])
+        && data.id is string && data.id == templateId && isValidId(data.id)
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 128
+        && (!('gradeLevel' in data) || (data.gradeLevel is string && data.gradeLevel.size() <= 128))
+        && (!('badge' in data) || (data.badge is string && data.badge.size() <= 48))
+        && (!('description' in data) || (data.description is string && data.description.size() <= 512))
+        && data.updatedAt is string && data.updatedAt.size() > 0 && data.updatedAt.size() <= 64
+        && data.updatedBy is string && data.updatedBy == callerEmail() && data.updatedBy.size() <= 256;
+    }
+
     match /users/{userId} {
       allow get: if isValidId(userId) && isOwner(userId);
       allow list: if false;
@@ -191,9 +251,15 @@ service cloud.firestore {
         && isValidUser(incoming(), userId)
         && incoming().userId == existing().userId
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'email', 'displayName', 'photoURL', 'role', 'twoFactorEnabled', 'updatedAt'
+          'email', 'displayName', 'photoURL', 'role', 'twoFactorEnabled', 'updatedAt',
+          'activeDeviceId', 'activeDeviceLabel', 'activeSessionUpdatedAt', 'sessionVersion'
         ])
-        && (isRootAdmin() || !('role' in incoming()) || incoming().role == existing().role || incoming().role == 'teacher');
+        && (
+          isRootAdmin()
+          || !('role' in incoming())
+          || incoming().role == 'teacher'
+          || ('role' in existing() && incoming().role == existing().role)
+        );
       allow delete: if isValidId(userId) && isOwner(userId);
     }
 
@@ -204,7 +270,8 @@ service cloud.firestore {
       allow list: if isSignedInAndVerified() && existing().teacherId == request.auth.uid;
       allow create: if isValidId(sessionId) && isSignedInAndVerified()
         && isValidSession(incoming())
-        && isActiveMember();
+        && isActiveMember()
+        && isActiveSessionDevice();
       allow update: if isValidId(sessionId) && isSignedInAndVerified()
         && isValidSession(incoming())
         && existing().teacherId == request.auth.uid
@@ -214,9 +281,11 @@ service cloud.firestore {
           'templateId', 'defaultCode', 'createdAt', 'updatedAt',
           'totalGraded', 'answerKeys', 'answerKeyConfigured',
           'answerKeysByTemplate', 'answerKeyConfiguredByTemplate',
-          'scoringByTemplate', 'academicYear', 'semester', 'isArchived'
+          'scoringByTemplate', 'academicYear', 'semester', 'isArchived',
+          'deviceId', 'syncVersion'
         ])
-        && isActiveMember();
+        && isActiveMember()
+        && isActiveSessionDevice();
       allow delete: if isValidId(sessionId) && isSignedInAndVerified()
         && existing().teacherId == request.auth.uid
         && isActiveMember();
@@ -230,7 +299,8 @@ service cloud.firestore {
         allow create: if isValidId(sessionId) && isValidId(submissionId) && isSignedInAndVerified()
           && isValidSubmission(incoming(), sessionId, submissionId)
           && isActiveMember()
-          && isParentSessionOwnedByCaller(sessionId);
+          && isParentSessionOwnedByCaller(sessionId)
+          && isActiveSessionDevice();
         allow update: if isValidId(sessionId) && isValidId(submissionId) && isSignedInAndVerified()
           && isValidSubmission(incoming(), sessionId, submissionId)
           && existing().teacherId == request.auth.uid
@@ -242,10 +312,12 @@ service cloud.firestore {
             'studentId', 'className', 'examCode', 'scoreP1', 'scoreP2',
             'scoreP3', 'scoreP4', 'totalScore', 'annotatedImgData',
             'breakdownP1', 'breakdownP2', 'breakdownP3', 'breakdownP4',
-            'aiFeedback', 'syncedToCloud', 'driveFileId', 'sheetFingerprint', 'gradingStatus', 'gradingError', 'updatedAt'
+            'aiFeedback', 'syncedToCloud', 'driveFileId', 'sheetFingerprint', 'gradingStatus', 'gradingError', 'hasDoubtfulMarks', 'hasMultipleMarks', 'updatedAt',
+            'deviceId', 'syncVersion'
           ])
           && isActiveMember()
-          && isParentSessionOwnedByCaller(sessionId);
+          && isParentSessionOwnedByCaller(sessionId)
+          && isActiveSessionDevice();
         allow delete: if isValidId(sessionId) && isValidId(submissionId) && isSignedInAndVerified()
           && existing().teacherId == request.auth.uid
           && isActiveMember();
@@ -255,16 +327,14 @@ service cloud.firestore {
     match /members/{memberId} {
       allow get: if isValidId(memberId) && (
         isRootAdmin() ||
+        isDelegatedAdmin() ||
         (isSignedInAndVerified() && (
-          existing().email == callerEmail() ||
-          existing().addedBy == callerEmail()
+          memberId == callerMemberId() ||
+          (resource != null && existing().email == callerEmail())
         ))
       );
-      allow list: if isRootAdmin() || (
-        isSignedInAndVerified() && (
-          existing().email == callerEmail() ||
-          existing().addedBy == callerEmail()
-        )
+      allow list: if isRootAdmin() || isDelegatedAdmin() || (
+        isSignedInAndVerified() && existing().email == callerEmail()
       );
       allow create: if isValidId(memberId) && isSignedInAndVerified()
         && isValidMember(incoming(), memberId)
@@ -288,8 +358,7 @@ service cloud.firestore {
         && (
           isRootAdmin() || (
             existing().role == 'user'
-            && existing().addedBy == callerEmail()
-            && incoming().addedBy == existing().addedBy
+            && existing().email != 'nttkiemtra@gmail.com'
             && incoming().role == 'user'
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'displayName', 'startDate', 'endDate', 'status', 'updatedAt', 'notes'
@@ -302,10 +371,25 @@ service cloud.firestore {
         && (
           isRootAdmin() || (
             existing().role == 'user'
-            && existing().addedBy == callerEmail()
             && isDelegatedAdmin()
           )
         );
+    }
+
+    match /adminLogs/{logId} {
+      allow get, list: if isRootAdmin() || isDelegatedAdmin();
+      allow create: if isValidId(logId)
+        && (isRootAdmin() || isDelegatedAdmin())
+        && isValidAdminLog(incoming(), logId);
+      allow update, delete: if false;
+    }
+
+    match /templateOverrides/{templateId} {
+      allow get, list: if isSignedInAndVerified() && isActiveMember();
+      allow create, update: if isValidId(templateId)
+        && isRootAdmin()
+        && isValidTemplateOverride(incoming(), templateId);
+      allow delete: if isValidId(templateId) && isRootAdmin();
     }
   }
 }

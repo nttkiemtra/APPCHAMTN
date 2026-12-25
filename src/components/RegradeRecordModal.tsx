@@ -34,10 +34,15 @@ import {
   ZERO_GRID_OFFSET
 } from '../services/omr';
 import { appConfirm } from '../services/dialogService';
+import {
+  getP2DisplayQuestionNumber,
+  getP4DisplayInfo
+} from '../services/questionNumbering';
 
 interface RegradeRecordModalProps {
   language: Language;
   record: GradedRecord;
+  cleanSheetImgData?: string | null;
   template: ExamTemplate;
   answerKeys: Record<string, AnswerKeyData>;
   currentIndex?: number;
@@ -150,6 +155,7 @@ function buildFallbackP4(template: ExamTemplate, keyData: AnswerKeyData): P4Resu
 export const RegradeRecordModal: React.FC<RegradeRecordModalProps> = ({
   language,
   record,
+  cleanSheetImgData,
   template,
   answerKeys,
   currentIndex,
@@ -201,9 +207,11 @@ export const RegradeRecordModal: React.FC<RegradeRecordModalProps> = ({
   const blockOffsetsRef = useRef<SheetBlockOffsets | null>(null);
   const [imageReady, setImageReady] = useState(false);
 
+  const hasValidCleanImage =
+    Boolean(cleanSheetImgData) && cleanSheetImgData!.startsWith('data:image/');
+  const activeBaseImgData = hasValidCleanImage ? cleanSheetImgData! : record.annotatedImgData;
   const hasValidBaseImage =
-    Boolean(record.annotatedImgData) &&
-    record.annotatedImgData!.startsWith('data:image/');
+    Boolean(activeBaseImgData) && activeBaseImgData!.startsWith('data:image/');
 
   // Compute live scores matching omr.ts grading rules (keep imported CSV totals untouched until an answer is edited)
   const answersEdited = hasStoredBreakdown || modifiedKeys.size > 0;
@@ -340,8 +348,8 @@ export const RegradeRecordModal: React.FC<RegradeRecordModalProps> = ({
       blockOffsetsRef.current = null;
       setImageReady(false);
     };
-    img.src = record.annotatedImgData;
-  }, [record.id, record.annotatedImgData, hasValidBaseImage, template]);
+    img.src = activeBaseImgData!;
+  }, [record.id, activeBaseImgData, hasValidBaseImage, template]);
 
   // Draw updated preview onto canvas whenever edits change
   const renderPreviewToCanvas = (canvas: HTMLCanvasElement) => {
@@ -356,45 +364,68 @@ export const RegradeRecordModal: React.FC<RegradeRecordModalProps> = ({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, w, h);
-    const drawH = (img.naturalHeight || 500) > 515 ? ANNOTATED_CANVAS_H : 500;
-    ctx.drawImage(img, 0, 0, w, drawH);
+    const natW = img.naturalWidth || w;
+    const natH = img.naturalHeight || 500;
+    const drawH = natH > 515 ? ANNOTATED_CANVAS_H : 500;
+    ctx.drawImage(img, 0, 0, natW, natH, 0, 0, w, drawH);
 
-    // Paint clean overlays on modified questions so teacher clearly sees adjusted choices
+    // Crisp hollow ring helper: thin white perimeter backing keeps the entire interior
+    // of every bubble and pencil mark 100% unobstructed and razor sharp.
+    const drawCrispHollowRing = (x: number, y: number, r: number, color: string, lineWidth: number) => {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
+      ctx.lineWidth = lineWidth + 1.6;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = lineWidth;
+      ctx.stroke();
+      ctx.restore();
+    };
+
+    // Subtle hollow dashed border around an edited row (ZERO fill — never fogs or hides student marks)
+    const drawEditedRowOutline = (x: number, y: number, rectW: number, rectH: number) => {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(79, 70, 229, 0.65)';
+      ctx.lineWidth = 1.1;
+      ctx.setLineDash([3, 2]);
+      ctx.strokeRect(x, y, rectW, rectH);
+      ctx.restore();
+    };
+
+    // Paint clean, transparent-interior overlays:
+    // - On a clean original sheet, render ALL rings fresh so zero old circles overlap.
+    // - On an already-annotated sheet, draw crisp hollow rings on edited rows only.
     p1Results.forEach(item => {
-      if (!modifiedKeys.has(`p1:${item.question}`)) return;
+      const isModified = modifiedKeys.has(`p1:${item.question}`);
+      if (!hasValidCleanImage && !isModified) return;
       const opts = getP1OptionsCoords(item.question);
       const chosenPt = opts.find(o => o.opt === item.chosen);
       const correctPt = opts.find(o => o.opt === item.correct);
 
-      // Soft highlight strip over that row to visually separate from original mark
-      const minX = Math.min(...opts.map(o => o.x)) - 13;
-      const maxX = Math.max(...opts.map(o => o.x)) + 13;
-      const rowY = opts[0]?.y ?? 0;
-      ctx.fillStyle = 'rgba(238, 242, 255, 0.55)';
-      ctx.fillRect(minX, rowY - 11, maxX - minX, 22);
+      if (isModified) {
+        const minX = Math.min(...opts.map(o => o.x)) - 12;
+        const maxX = Math.max(...opts.map(o => o.x)) + 12;
+        const rowY = opts[0]?.y ?? 0;
+        drawEditedRowOutline(minX, rowY - 10.5, maxX - minX, 21);
+      }
 
       if (item.isCorrect && chosenPt) {
-        ctx.strokeStyle = '#16a34a';
-        ctx.lineWidth = 2.8;
-        ctx.beginPath();
-        ctx.arc(chosenPt.x, chosenPt.y, 8.5, 0, Math.PI * 2);
-        ctx.stroke();
+        drawCrispHollowRing(chosenPt.x, chosenPt.y, 8.8, '#16a34a', 2.6);
       } else {
         if (chosenPt) {
-          ctx.strokeStyle = '#dc2626';
-          ctx.lineWidth = 2.8;
-          ctx.beginPath();
-          ctx.arc(chosenPt.x, chosenPt.y, 8.5, 0, Math.PI * 2);
-          ctx.stroke();
+          drawCrispHollowRing(chosenPt.x, chosenPt.y, 8.8, '#dc2626', 2.6);
         }
         if (correctPt) {
-          ctx.strokeStyle = '#eab308';
-          ctx.lineWidth = 2.2;
-          ctx.beginPath();
-          ctx.arc(correctPt.x, correctPt.y, 7.8, 0, Math.PI * 2);
-          ctx.stroke();
+          drawCrispHollowRing(correctPt.x, correctPt.y, 8.2, '#eab308', 2.3);
         }
       }
     });
@@ -402,76 +433,57 @@ export const RegradeRecordModal: React.FC<RegradeRecordModalProps> = ({
     p2Results.forEach(item => {
       const subs = getP2SubCoords(item.question);
       subs.forEach(s => {
-        if (!modifiedKeys.has(`p2:${item.question}:${s.sub}`)) return;
+        const isModified = modifiedKeys.has(`p2:${item.question}:${s.sub}`);
+        if (!hasValidCleanImage && !isModified) return;
         const detail = item.subDetails[s.sub];
         if (!detail) return;
 
-        ctx.fillStyle = 'rgba(238, 242, 255, 0.55)';
-        ctx.fillRect(s.xd - 11, s.y - 10, s.xs - s.xd + 22, 20);
+        if (isModified) {
+          drawEditedRowOutline(s.xd - 11, s.y - 9.5, s.xs - s.xd + 22, 19);
+        }
 
         const chosenX = detail.chosen === 'Đ' ? s.xd : detail.chosen === 'S' ? s.xs : null;
         const correctX = detail.correct === 'Đ' ? s.xd : s.xs;
         if (detail.isCorrect && chosenX !== null) {
-          ctx.strokeStyle = '#16a34a';
-          ctx.lineWidth = 2.5;
-          ctx.beginPath();
-          ctx.arc(chosenX, s.y, 7.5, 0, Math.PI * 2);
-          ctx.stroke();
+          drawCrispHollowRing(chosenX, s.y, 7.8, '#16a34a', 2.4);
         } else {
           if (chosenX !== null) {
-            ctx.strokeStyle = '#dc2626';
-            ctx.lineWidth = 2.5;
-            ctx.beginPath();
-            ctx.arc(chosenX, s.y, 7.5, 0, Math.PI * 2);
-            ctx.stroke();
+            drawCrispHollowRing(chosenX, s.y, 7.8, '#dc2626', 2.4);
           }
-          ctx.strokeStyle = '#eab308';
-          ctx.lineWidth = 2;
-          ctx.beginPath();
-          ctx.arc(correctX, s.y, 7, 0, Math.PI * 2);
-          ctx.stroke();
+          drawCrispHollowRing(correctX, s.y, 7.2, '#eab308', 2.1);
         }
       });
     });
 
     p3Results.forEach(item => {
-      if (!modifiedKeys.has(`p3:${item.item}`)) return;
+      const isModified = modifiedKeys.has(`p3:${item.item}`);
+      if (!hasValidCleanImage && !isModified) return;
       const opts = getP3OptionsCoords(item.item);
       const chosenPt = opts.find(o => o.opt === item.chosen);
       const correctPt = opts.find(o => o.opt === item.correct);
 
-      const minX = Math.min(...opts.map(o => o.x)) - 13;
-      const maxX = Math.max(...opts.map(o => o.x)) + 13;
-      const rowY = opts[0]?.y ?? 0;
-      ctx.fillStyle = 'rgba(238, 242, 255, 0.55)';
-      ctx.fillRect(minX, rowY - 11, maxX - minX, 22);
+      if (isModified) {
+        const minX = Math.min(...opts.map(o => o.x)) - 12;
+        const maxX = Math.max(...opts.map(o => o.x)) + 12;
+        const rowY = opts[0]?.y ?? 0;
+        drawEditedRowOutline(minX, rowY - 10.5, maxX - minX, 21);
+      }
 
       if (item.isCorrect && chosenPt) {
-        ctx.strokeStyle = '#16a34a';
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.arc(chosenPt.x, chosenPt.y, 8.5, 0, Math.PI * 2);
-        ctx.stroke();
+        drawCrispHollowRing(chosenPt.x, chosenPt.y, 8.8, '#16a34a', 2.7);
       } else {
         if (chosenPt) {
-          ctx.strokeStyle = '#dc2626';
-          ctx.lineWidth = 3;
-          ctx.beginPath();
-          ctx.arc(chosenPt.x, chosenPt.y, 8.5, 0, Math.PI * 2);
-          ctx.stroke();
+          drawCrispHollowRing(chosenPt.x, chosenPt.y, 8.8, '#dc2626', 2.7);
         }
         if (correctPt) {
-          ctx.strokeStyle = '#eab308';
-          ctx.lineWidth = 2.5;
-          ctx.beginPath();
-          ctx.arc(correctPt.x, correctPt.y, 7.5, 0, Math.PI * 2);
-          ctx.stroke();
+          drawCrispHollowRing(correctPt.x, correctPt.y, 8.0, '#eab308', 2.3);
         }
       }
     });
 
     p4Results.forEach(item => {
-      if (!modifiedKeys.has(`p4:${item.question}`)) return;
+      const isModified = modifiedKeys.has(`p4:${item.question}`);
+      if (!hasValidCleanImage && !isModified) return;
       const opts = getP4OptionsCoords(item.question);
       if (!opts || opts.length === 0) return;
       const studentOpt = item.studentText.trim().toUpperCase();
@@ -479,38 +491,27 @@ export const RegradeRecordModal: React.FC<RegradeRecordModalProps> = ({
       const chosenPt = opts.find(o => o.opt === studentOpt);
       const correctPt = opts.find(o => o.opt === correctOpt);
 
-      const minX = Math.min(...opts.map(o => o.x)) - 13;
-      const maxX = Math.max(...opts.map(o => o.x)) + 13;
-      const rowY = opts[0]?.y ?? 0;
-      ctx.fillStyle = 'rgba(238, 242, 255, 0.55)';
-      ctx.fillRect(minX, rowY - 11, maxX - minX, 22);
+      if (isModified) {
+        const minX = Math.min(...opts.map(o => o.x)) - 12;
+        const maxX = Math.max(...opts.map(o => o.x)) + 12;
+        const rowY = opts[0]?.y ?? 0;
+        drawEditedRowOutline(minX, rowY - 10.5, maxX - minX, 21);
+      }
 
       if (item.isCorrect && chosenPt) {
-        ctx.strokeStyle = '#16a34a';
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.arc(chosenPt.x, chosenPt.y, 8.5, 0, Math.PI * 2);
-        ctx.stroke();
+        drawCrispHollowRing(chosenPt.x, chosenPt.y, 8.8, '#16a34a', 2.7);
       } else {
         if (chosenPt) {
-          ctx.strokeStyle = '#dc2626';
-          ctx.lineWidth = 3;
-          ctx.beginPath();
-          ctx.arc(chosenPt.x, chosenPt.y, 8.5, 0, Math.PI * 2);
-          ctx.stroke();
+          drawCrispHollowRing(chosenPt.x, chosenPt.y, 8.8, '#dc2626', 2.7);
         }
         if (correctPt) {
-          ctx.strokeStyle = '#eab308';
-          ctx.lineWidth = 2.5;
-          ctx.beginPath();
-          ctx.arc(correctPt.x, correctPt.y, 7.5, 0, Math.PI * 2);
-          ctx.stroke();
+          drawCrispHollowRing(correctPt.x, correctPt.y, 8.0, '#eab308', 2.3);
         }
       }
     });
 
-    // If anything changed, cleanly refresh the score box & top status strip with SOLID white clear boxes
-    if (hasChanges || modifiedKeys.size > 0) {
+    // When rendering from a clean original OR after any edit, paint fresh crisp labels, score box & bottom banner
+    if (hasValidCleanImage || hasChanges || modifiedKeys.size > 0) {
       const hasP1 = (template.p1Count || 0) > 0 || p1Results.length > 0;
       const hasP2 = (template.p2Count || 0) > 0 || p2Results.length > 0;
       const hasP3 = (template.p3Count || 0) > 0 || p3Results.length > 0;
@@ -524,14 +525,14 @@ export const RegradeRecordModal: React.FC<RegradeRecordModalProps> = ({
         .filter(Boolean)
         .join(' | ');
       const sbdSegment = studentId.trim() ? `SBD: ${studentId.trim()} | ` : '';
-      const bannerText = `[ĐÃ PHÚC KHẢO] ${sbdSegment}Mã: ${examCode} | ${partSummaryText} | Tổng: ${totalScore.toFixed(2)}đ`;
+      const bannerPrefix = hasChanges || modifiedKeys.size > 0 ? '[ĐÃ PHÚC KHẢO] ' : '';
+      const bannerText = `${bannerPrefix}${sbdSegment}Mã: ${examCode} | ${partSummaryText} | Tổng: ${totalScore.toFixed(2)}đ`;
       drawOmrBottomSummaryBanner(ctx, {
         text: bannerText,
         color: '#312e81',
         template
       });
 
-      // Refresh OMR score at [875, 468] with solid opaque white clear-box (never touches top-right ĐIỂM box or overlaps old score)
       drawOmrScoreBadgeAtAnchor(ctx, {
         totalScore,
         examCodeStatus: 'valid'
@@ -543,7 +544,7 @@ export const RegradeRecordModal: React.FC<RegradeRecordModalProps> = ({
     if (imageReady && canvasRef.current) {
       renderPreviewToCanvas(canvasRef.current);
     }
-  }, [imageReady, p1Results, p2Results, p3Results, p4Results, examCode, studentId, hasChanges, modifiedKeys]);
+  }, [imageReady, hasValidCleanImage, p1Results, p2Results, p3Results, p4Results, examCode, studentId, hasChanges, modifiedKeys]);
 
   // Override Part I choice
   const handleOverrideP1 = (qNum: number, newChoice: string) => {
@@ -825,7 +826,7 @@ export const RegradeRecordModal: React.FC<RegradeRecordModalProps> = ({
     const imageUpdated = Boolean(imageReady && canvasRef.current && (hasChanges || modifiedKeys.size > 0));
     if (imageUpdated && canvasRef.current) {
       renderPreviewToCanvas(canvasRef.current);
-      nextAnnotatedDataUrl = canvasRef.current.toDataURL('image/jpeg', 0.68);
+      nextAnnotatedDataUrl = canvasRef.current.toDataURL('image/jpeg', 0.90);
     }
 
     const answerSig = computeAnswerSignature({
@@ -936,6 +937,11 @@ export const RegradeRecordModal: React.FC<RegradeRecordModalProps> = ({
                 {record.gradingStatus === 'error' && (
                   <span className="px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-rose-100 text-rose-800 border border-rose-300">
                     Bài lỗi / Chưa chấm
+                  </span>
+                )}
+                {hasValidCleanImage && (
+                  <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200">
+                    {isVi ? 'Ảnh gốc sạch' : 'Clean original'}
                   </span>
                 )}
               </div>
@@ -1264,7 +1270,7 @@ export const RegradeRecordModal: React.FC<RegradeRecordModalProps> = ({
                   {p2Results.map(item => (
                     <div key={item.question} className="px-3 py-2 space-y-1.5">
                       <div className="flex items-center justify-between border-b border-slate-100 pb-1">
-                        <span className="font-bold text-slate-800">Câu {item.question}:</span>
+                        <span className="font-bold text-slate-800">Câu {getP2DisplayQuestionNumber(item.question, template)}:</span>
                         <span className="font-extrabold text-indigo-700">+{item.qScore.toFixed(2)}đ</span>
                       </div>
                       {['a', 'b', 'c', 'd'].map(sub => {
@@ -1393,7 +1399,7 @@ export const RegradeRecordModal: React.FC<RegradeRecordModalProps> = ({
                           {isP4Bubbles ? (
                             <>
                               <div className="flex items-center gap-1.5">
-                                <span className="font-bold text-slate-800">Ý {item.question}:</span>
+                                <span className="font-bold text-slate-800">{getP4DisplayInfo(item.question, template).uiLabel}:</span>
                                 <span
                                   className={`px-1.5 py-0.5 rounded font-bold ${
                                     item.isCorrect ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'
@@ -1433,7 +1439,7 @@ export const RegradeRecordModal: React.FC<RegradeRecordModalProps> = ({
                           ) : (
                             <>
                               <div className="flex items-center gap-2 flex-1 min-w-[140px]">
-                                <span className="font-bold text-slate-800">Câu {item.question}:</span>
+                                <span className="font-bold text-slate-800">{getP4DisplayInfo(item.question, template).uiLabel}:</span>
                                 <input
                                   type="text"
                                   value={item.studentText}

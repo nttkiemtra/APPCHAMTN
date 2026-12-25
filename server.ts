@@ -31,6 +31,11 @@ async function startServer() {
       ? (envPort || 3000)
       : (envPort && envPort !== 8080 ? envPort : Number(process.env.DEFAULT_APP_PORT) || 3000);
 
+  app.use((_req, res, next) => {
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+    next();
+  });
+
   app.get('/health', (_req, res) => {
     res.status(200).json({ status: 'ok' });
   });
@@ -55,10 +60,10 @@ async function startServer() {
         },
       });
     }
-    return { ai: aiClient, ThinkingLevel: genai.ThinkingLevel };
+    return aiClient;
   }
 
-  async function withTimeout<T>(promise: Promise<T>, ms: number = 15000): Promise<T> {
+  async function withTimeout<T>(promise: Promise<T>, ms: number = 30000): Promise<T> {
     let timer: NodeJS.Timeout;
     const timeoutPromise = new Promise<never>((_, reject) => {
       timer = setTimeout(() => reject(new Error(`Timeout after ${ms}ms`)), ms);
@@ -75,159 +80,371 @@ async function startServer() {
     return JSON.parse(cleaned || '{}') as T;
   }
 
-  async function callGeminiWithFallback(prompt: string): Promise<string> {
+  function getErrorStatus(err: any): number {
+    const rawStatus = Number(err?.status ?? err?.statusCode ?? err?.code);
+    if (Number.isInteger(rawStatus) && rawStatus >= 400 && rawStatus <= 599) {
+      return rawStatus;
+    }
+    const msg = String(err?.message || '').toUpperCase();
+    if (msg.includes('RESOURCE_EXHAUSTED') || msg.includes('429') || msg.includes('QUOTA')) return 429;
+    if (msg.includes('PERMISSION_DENIED') || msg.includes('403')) return 403;
+    if (msg.includes('API_KEY_INVALID') || msg.includes('INVALID_ARGUMENT')) return 400;
+    if (msg.includes('NOT_FOUND') || msg.includes('404')) return 404;
+    if (msg.includes('TIMEOUT')) return 504;
+    return 502;
+  }
+
+  function formatAiErrorMessage(err: any): string {
+    const status = getErrorStatus(err);
+    const raw = String(err?.message || err || '');
+    if (raw.includes('MISSING_GEMINI_KEY')) {
+      return 'Chưa cấu hình GEMINI_API_KEY trên máy chủ. Vui lòng kiểm tra mục Settings > Secrets.';
+    }
+    if (status === 403 || /API_KEY_INVALID|PERMISSION_DENIED/i.test(raw)) {
+      return 'Khóa Gemini API không hợp lệ hoặc bị từ chối quyền truy cập. Vui lòng kiểm tra lại trong Settings > Secrets.';
+    }
+    if (status === 429 || /RESOURCE_EXHAUSTED|quota/i.test(raw)) {
+      return 'Đã vượt giới hạn lượt gọi Gemini API hiện tại. Vui lòng thử lại sau ít phút.';
+    }
+    if (status === 504 || /timeout/i.test(raw)) {
+      return 'Hệ thống Gemini AI phản hồi quá chậm (quá thời gian chờ). Vui lòng thử lại.';
+    }
+    return `Lỗi dịch vụ Gemini AI: ${raw || 'Không xác định'}`;
+  }
+
+  function isRetryableError(err: any): boolean {
+    const status = getErrorStatus(err);
+    return status === 429 || status === 500 || status === 502 || status === 503 || status === 504;
+  }
+
+  function sleep(ms: number) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  async function callGeminiInteraction(params: {
+    prompt: string;
+    systemInstruction: string;
+    schema?: Record<string, any>;
+    timeoutMs?: number;
+    image?: { mimeType: string; data: string };
+  }): Promise<string> {
     if (!process.env.GEMINI_API_KEY || process.env.GEMINI_API_KEY === 'MY_GEMINI_API_KEY') {
-      throw new Error('GEMINI_API_KEY not configured, using built-in pedagogical engine');
+      throw new Error('MISSING_GEMINI_KEY');
     }
 
-    const { ai, ThinkingLevel } = await getAiClient();
-    const candidates = [
-      { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW },
-      { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL },
+    const ai = await getAiClient();
+    const candidates: Array<{ model: string; thinking_level: 'low' | 'minimal' }> = [
+      { model: 'gemini-helium', thinking_level: 'low' },
+      { model: 'gemini-3.5-flash-lite', thinking_level: 'minimal' },
     ];
     let lastError: unknown = null;
 
-    for (const { model, thinkingLevel } of candidates) {
-      try {
-        const text = await withTimeout(
-          (async () => {
-            const response = await ai.models.generateContent({
-              model,
-              contents: prompt,
-              config: {
-                responseMimeType: 'application/json',
-                thinkingConfig: { thinkingLevel },
+    const inputPayload = params.image
+      ? [
+          {
+            type: 'image',
+            mime_type: params.image.mimeType,
+            data: params.image.data,
+          },
+          {
+            type: 'text',
+            text: params.prompt,
+          },
+        ]
+      : params.prompt;
+
+    for (const candidate of candidates) {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const responseFormat: Record<string, any> = {
+            type: 'text',
+            mime_type: 'application/json',
+          };
+          if (params.schema) {
+            responseFormat.schema = params.schema;
+          }
+
+          const interaction: any = await withTimeout(
+            ai.interactions.create({
+              model: candidate.model,
+              input: inputPayload,
+              system_instruction: params.systemInstruction,
+              generation_config: {
+                thinking_level: candidate.thinking_level,
               },
-            });
-            return response.text;
-          })(),
-          15000
-        );
-        if (text && text.trim().length > 0) {
-          return text;
+              response_format: responseFormat,
+              store: false,
+            }),
+            params.timeoutMs ?? 25000
+          );
+
+          const text = typeof interaction?.output_text === 'string'
+            ? interaction.output_text.trim()
+            : '';
+          if (text.length > 0) {
+            return text;
+          }
+          lastError = new Error(`Empty response from ${candidate.model}`);
+        } catch (err: any) {
+          lastError = err;
+          console.warn(
+            `Gemini interaction error (${candidate.model}, attempt ${attempt + 1}):`,
+            err?.message || err
+          );
+          if (!isRetryableError(err)) {
+            break;
+          }
+          if (attempt === 0) {
+            await sleep(600);
+          }
         }
-      } catch (err: any) {
-        lastError = err;
-        console.warn(`Model ${model} note:`, err?.message || err);
       }
     }
-    throw lastError || new Error('AI service unavailable');
+
+    throw lastError || new Error('Gemini AI service unavailable');
+  }
+
+  function formatScoreNumber(val: number): string {
+    if (!Number.isFinite(val)) return '0';
+    return Number.isInteger(val) ? String(val) : val.toFixed(2).replace(/\.?0+$/, '');
   }
 
   // API 1: Class Score Distribution & Pedagogical Feedback
   app.post('/api/analyze-scores', async (req, res) => {
-    const { sessionName, className, subject, stats, questionsAudit } = req.body;
+    const { sessionName, className, subject, stats, questionsAudit } = req.body || {};
+
+    const rawMax = Number(stats?.maxScore);
+    const maxScore = Number.isFinite(rawMax) && rawMax > 0 ? rawMax : 10;
+    const isCustomScale = Math.abs(maxScore - 10) > 0.005;
+    const rawPass = Number(stats?.passThreshold);
+    const passThreshold = Number.isFinite(rawPass) && rawPass >= 0
+      ? rawPass
+      : Number((maxScore * 0.5).toFixed(2));
+    const maxLabel = formatScoreNumber(maxScore);
+    const passLabel = formatScoreNumber(passThreshold);
+    const avgVal = Number(stats?.average || 0);
+    const avgPct = Number.isFinite(Number(stats?.averagePercent))
+      ? Number(stats.averagePercent)
+      : Number(((avgVal / maxScore) * 100).toFixed(1));
+    const partsLabel = typeof stats?.includedPartsLabel === 'string' && stats.includedPartsLabel.trim()
+      ? stats.includedPartsLabel.trim()
+      : '';
+
+    const band90 = formatScoreNumber(Number((maxScore * 0.9).toFixed(2)));
+    const band80 = formatScoreNumber(Number((maxScore * 0.8).toFixed(2)));
+    const band65 = formatScoreNumber(Number((maxScore * 0.65).toFixed(2)));
+    const band50 = passLabel;
 
     try {
-      const prompt = `Bạn là chuyên gia khảo thí và đánh giá sư phạm tại Việt Nam.
-Hãy phân tích số liệu phổ điểm và kết quả bài thi trắc nghiệm sau:
+      const prompt = `Hãy phân tích số liệu phổ điểm và kết quả bài thi trắc nghiệm sau:
 - Đợt kiểm tra: ${sessionName || 'Kiểm tra định kỳ'}
-- Lớp: ${className || '9A12'} | Môn học: ${subject || 'Tin học'}
-- Dữ liệu thống kê: Tổng số bài: ${stats?.total || 0}, Điểm TB: ${stats?.average || '0.00'}, Điểm cao nhất: ${stats?.max || '0.00'}, Điểm thấp nhất: ${stats?.min || '0.00'}, Tỉ lệ đạt (>= 5.0): ${stats?.passRate || 0}%
-- Phân khúc điểm: Xuất sắc (9-10): ${stats?.excellent || 0}, Giỏi (8-8.9): ${stats?.good || 0}, Khá (6.5-7.9): ${stats?.fair || 0}, Trung bình (5-6.4): ${stats?.averageCount || 0}, Chưa đạt (<5): ${stats?.weak || 0}
-- Thống kê các câu hỏi có tỉ lệ sai cao: ${JSON.stringify(questionsAudit || [])}
+- Lớp: ${className || 'Chưa rõ'} | Môn học: ${subject || 'Tin học'}
+- Thang điểm tối đa của các phần được thống kê: ${maxLabel} điểm${partsLabel ? ` (${partsLabel})` : ''}
+- LƯU Ý QUAN TRỌNG: ${isCustomScale
+        ? `Đây là bài trắc nghiệm có tổng điểm tối đa ${maxLabel}đ (KHÔNG phải thang điểm 10). Mọi đánh giá, nhận xét mức điểm, tỉ lệ đạt và xếp loại PHẢI dựa trên thang điểm tối đa ${maxLabel}đ và tỉ lệ phần trăm (%). TUYỆT ĐỐI không nhận xét theo thang điểm 10 hay ngưỡng 5.0đ.`
+        : 'Đánh giá trên thang điểm 10.'}
+- Dữ liệu thống kê:
+  + Tổng số bài: ${stats?.total || 0}
+  + Điểm trung bình: ${avgVal.toFixed(2)} / ${maxLabel}đ (${avgPct.toFixed(1)}%)
+  + Điểm cao nhất: ${Number(stats?.max || 0).toFixed(2)} / ${maxLabel}đ
+  + Điểm thấp nhất: ${Number(stats?.min || 0).toFixed(2)} / ${maxLabel}đ
+  + Tỉ lệ đạt (≥ ${passLabel}đ / 50%): ${stats?.passRate || 0}%
+- Phân khúc theo tỉ lệ % trên thang ${maxLabel}đ:
+  + Xuất sắc (≥ 90%, từ ${band90} đến ${maxLabel}đ): ${stats?.excellent || 0} HS
+  + Giỏi (80% – <90%, từ ${band80} đến <${band90}đ): ${stats?.good || 0} HS
+  + Khá (65% – <80%, từ ${band65} đến <${band80}đ): ${stats?.fair || 0} HS
+  + Trung bình (50% – <65%, từ ${band50} đến <${band65}đ): ${stats?.averageCount || 0} HS
+  + Chưa đạt (< 50%, dưới ${band50}đ): ${stats?.weak || 0} HS
+- Thống kê các câu hỏi có tỉ lệ đúng thấp: ${JSON.stringify(questionsAudit || [])}
 
-Hãy xuất phản hồi sư phạm chuẩn JSON với các mục:
-{
-  "generalSummary": "Tóm tắt ngắn gọn 2-3 câu đánh giá chất lượng học tập của lớp.",
-  "topWeaknesses": ["Lỗ hổng kiến thức 1", "Lỗ hổng kiến thức 2", "Lỗ hổng kiến thức 3"],
-  "teachingRecommendations": ["Hành động sư phạm 1 cho tiết học tới", "Hành động sư phạm 2", "Hành động sư phạm 3"],
-  "studentEncouragement": "Lời động viên tinh thần chung cho cả lớp.",
-  "difficultyAssessment": "Đánh giá độ phân hóa của đề thi (Độ khó phù hợp/Quá khó/Quá dễ)"
-}
-Lưu ý: Chỉ trả về JSON nguyên bản, không dùng ký hiệu code block markdown.`;
+Hãy trả về JSON chuẩn với các trường:
+- generalSummary: Tóm tắt 2-3 câu đánh giá chất lượng học tập của lớp (ghi rõ trên thang ${maxLabel}đ và %).
+- topWeaknesses: Mảng 2-4 gạch đầu dòng chỉ ra cụ thể câu/phần kiến thức học sinh hay sai.
+- teachingRecommendations: Mảng 2-4 hành động sư phạm thiết thực cho tiết học tới.
+- studentEncouragement: Lời động viên tinh thần ngắn gọn cho cả lớp.
+- difficultyAssessment: Cụm ngắn gọn đánh giá độ phân hóa của đề (VD: "Độ khó phù hợp", "Khá phân hóa", "Tương đối dễ").`;
 
-      const text = await callGeminiWithFallback(prompt);
+      const text = await callGeminiInteraction({
+        prompt,
+        systemInstruction:
+          'Bạn là chuyên gia khảo thí và đánh giá sư phạm tại Việt Nam. Luôn trả lời bằng tiếng Việt tự nhiên, súc tích, chính xác theo đúng thang điểm tối đa được cung cấp và đúng định dạng JSON.',
+        schema: {
+          type: 'object',
+          properties: {
+            generalSummary: { type: 'string' },
+            topWeaknesses: { type: 'array', items: { type: 'string' } },
+            teachingRecommendations: { type: 'array', items: { type: 'string' } },
+            studentEncouragement: { type: 'string' },
+            difficultyAssessment: { type: 'string' },
+          },
+          required: [
+            'generalSummary',
+            'topWeaknesses',
+            'teachingRecommendations',
+            'studentEncouragement',
+            'difficultyAssessment',
+          ],
+        },
+        timeoutMs: 30000,
+      });
+
       const parsed = safeParseJson(text);
       return res.json({ success: true, analysis: parsed });
     } catch (error: any) {
-      console.warn('Gemini score analysis note:', error);
-      // Heuristic pedagogical fallback to ensure uninterrupted experience
-      const avg = Number(stats?.average || 0);
-      const pass = Number(stats?.passRate || 0);
-      const fallbackAnalysis = {
-        generalSummary: `Lớp ${className || '9A12'} đạt điểm trung bình ${avg.toFixed(2)} với tỉ lệ đạt ${pass}%. Phổ điểm phản ánh đúng mức độ tiếp thu bài học của học sinh.`,
-        topWeaknesses: [
-          'Học sinh còn nhầm lẫn ở các câu hỏi lý thuyết vận dụng cao',
-          'Tốc độ phân bổ thời gian làm bài giữa Phần I và Phần II chưa đồng đều',
-          'Một số em chưa đọc kỹ yêu cầu khẳng định Đúng/Sai ở Phần II'
-        ],
-        teachingRecommendations: [
-          'Dành 10-15 phút đầu tiết tới chữa chi tiết các câu có tỉ lệ sai cao',
-          'Tăng cường các bài tập rèn luyện kỹ năng phân tích phương án nhiễu',
-          'Hỗ trợ củng cố riêng cho nhóm học sinh có điểm dưới 5.0'
-        ],
-        studentEncouragement: 'Cả lớp đã hoàn thành bài kiểm tra nghiêm túc. Hãy tiếp tục phát huy tinh thần tự giác trong các đợt kiểm tra tiếp theo!',
-        difficultyAssessment: avg >= 7.5 ? 'Đề thi vừa sức, học sinh nắm vững kiến thức' : 'Độ phân hóa tốt, có tính phân loại rõ nét'
-      };
-      return res.json({ success: true, analysis: fallbackAnalysis });
+      const status = getErrorStatus(error);
+      const message = formatAiErrorMessage(error);
+      console.error('Gemini score analysis failed:', error?.message || error);
+      return res.status(status).json({ success: false, error: message });
     }
   });
 
   // API 2: Personalized Student Feedback
   app.post('/api/student-feedback', async (req, res) => {
-    const { studentName, className, totalScore, examCode, incorrectQuestions } = req.body;
+    const { studentName, className, totalScore, maxScore: rawMaxScore, examCode, incorrectQuestions } = req.body || {};
+
+    const numScore = Number(totalScore || 0);
+    const numMax = Number(rawMaxScore);
+    const maxScore = Number.isFinite(numMax) && numMax > 0 ? numMax : 10;
+    const maxLabel = formatScoreNumber(maxScore);
+    const scorePct = Number(((numScore / maxScore) * 100).toFixed(1));
 
     try {
-      const prompt = `Là giáo viên chấm thi, hãy viết lời nhận xét sư phạm và định hướng học tập cho học sinh:
-- Em: ${studentName} - Lớp: ${className}
-- Điểm bài thi: ${totalScore}/10 điểm (Mã đề: ${examCode})
+      const prompt = `Viết lời nhận xét sư phạm và định hướng học tập cá nhân hóa cho học sinh:
+- Học sinh: ${studentName || 'Học sinh'} — Lớp: ${className || 'Chưa rõ'}
+- Điểm bài thi: ${numScore.toFixed(2)} / ${maxLabel} điểm (đạt ${scorePct}%) — Mã đề: ${examCode || 'N/A'}
+- Lưu ý: Thang điểm tối đa của bài này là ${maxLabel} điểm${Math.abs(maxScore - 10) > 0.005 ? ' (KHÔNG phải thang điểm 10)' : ''}. Hãy đánh giá năng lực dựa trên tỉ lệ ${scorePct}% và số điểm ${numScore.toFixed(2)}/${maxLabel}đ.
 - Các câu bị mất điểm: ${JSON.stringify(incorrectQuestions || [])}
 
-Hãy xuất JSON:
-{
-  "evaluation": "Nhận xét tổng quát về kết quả đạt được.",
-  "strength": "Điểm mạnh hoặc phần em đã làm tốt.",
-  "improvement": "Kiến thức cụ thể em cần ôn tập lại để cải thiện.",
-  "message": "Lời động viên chân thành truyền cảm hứng cho em."
-}
-Lưu ý: Chỉ trả về JSON nguyên bản không kèm markdown.`;
+Hãy trả về JSON chuẩn gồm:
+- evaluation: Nhận xét tổng quát về kết quả đạt được (1-2 câu).
+- strength: Điểm mạnh hoặc phần em đã làm tốt.
+- improvement: Kiến thức / câu hỏi cụ thể em cần ôn tập lại.
+- message: Lời động viên chân thành, ấm áp dành cho em.`;
 
-      const text = await callGeminiWithFallback(prompt);
+      const text = await callGeminiInteraction({
+        prompt,
+        systemInstruction:
+          'Bạn là giáo viên tâm huyết tại Việt Nam. Luôn nhận xét tích cực, mang tính xây dựng, chính xác theo thang điểm tối đa được cung cấp và trả về đúng định dạng JSON.',
+        schema: {
+          type: 'object',
+          properties: {
+            evaluation: { type: 'string' },
+            strength: { type: 'string' },
+            improvement: { type: 'string' },
+            message: { type: 'string' },
+          },
+          required: ['evaluation', 'strength', 'improvement', 'message'],
+        },
+        timeoutMs: 25000,
+      });
+
       const parsed = safeParseJson(text);
       return res.json({ success: true, feedback: parsed });
     } catch (error: any) {
-      console.warn('Gemini student feedback note:', error);
-      const score = Number(totalScore || 0);
-      const formatWrongQuestion = (q: any): string => {
-        if (q === null || q === undefined) return '';
-        if (typeof q !== 'object') return String(q);
-        if (q.questionNumber) return `Câu ${q.questionNumber}`;
-        if (q.qNum) return `Câu ${q.qNum}`;
-        const partPrefix = q.part ? `${String(q.part).trim()} ` : '';
-        if (q.question !== undefined && q.question !== null) {
-          const qText = String(q.question).trim();
-          const hasLabel = /^(câu|cặp|bài)/i.test(qText);
-          return `${partPrefix}${hasLabel ? qText : `Câu ${qText}`}`.trim();
-        }
-        return '';
-      };
-
-      const wrongSummary = Array.isArray(incorrectQuestions)
-        ? incorrectQuestions.map(formatWrongQuestion).filter(Boolean).slice(0, 6).join(', ')
-        : '';
-
-      const fallbackFeedback = {
-        evaluation: score >= 8
-          ? `Em ${studentName} làm bài rất tốt, nắm vững kiến thức trọng tâm của bài thi.`
-          : score >= 5
-          ? `Em ${studentName} có kết quả khá tốt, đã nắm được các nội dung cơ bản.`
-          : `Em ${studentName} cần dành thêm thời gian ôn tập và luyện tập thêm các dạng câu hỏi.`,
-        strength: score >= 8
-          ? 'Tư duy logic nhanh, khả năng nhận biết và thông hiểu câu hỏi rất chuẩn xác.'
-          : 'Làm tốt các câu hỏi trắc nghiệm kiến thức cơ bản ở Phần I.',
-        improvement: wrongSummary
-          ? `Xem lại kỹ lý thuyết của các câu: ${wrongSummary}.`
-          : 'Cẩn thận hơn khi tô phương án để tránh mất điểm đáng tiếc.',
-        message: 'Thầy tin em sẽ đạt kết quả cao hơn nữa trong các bài kiểm tra sắp tới. Cố lên nhé!'
-      };
-      return res.json({ success: true, feedback: fallbackFeedback });
+      const status = getErrorStatus(error);
+      const message = formatAiErrorMessage(error);
+      console.error('Gemini student feedback failed:', error?.message || error);
+      return res.status(status).json({ success: false, error: message });
     }
   });
 
-  // API 3: AI Answer Key Parser
+  function normalizeExtractedAnswerKey(
+    parsed: Record<string, any> | null | undefined,
+    maxP1: number,
+    maxP2: number,
+    maxP3: number,
+    maxP4: number,
+    isP4Bubbles: boolean
+  ) {
+    const normalizedP1: Record<string, string> = {};
+    if (parsed?.p1 && typeof parsed.p1 === 'object') {
+      for (const [k, v] of Object.entries(parsed.p1)) {
+        const num = Number(k);
+        const val = String(v || '').trim().toUpperCase();
+        if (num >= 1 && num <= maxP1 && ['A', 'B', 'C', 'D'].includes(val)) {
+          normalizedP1[String(num)] = val;
+        }
+      }
+    }
+
+    const normalizedP2: Record<string, Record<string, string>> = {};
+    if (maxP2 > 0 && parsed?.p2 && typeof parsed.p2 === 'object') {
+      for (const [k, v] of Object.entries(parsed.p2)) {
+        const num = Number(k);
+        if (num >= 1 && num <= maxP2 && v && typeof v === 'object') {
+          const subObj: Record<string, string> = {};
+          for (const sub of ['a', 'b', 'c', 'd']) {
+            const rawVal = String((v as any)[sub] ?? (v as any)[sub.toUpperCase()] ?? '').trim().toUpperCase();
+            if (rawVal === 'Đ' || rawVal === 'D' || rawVal === 'ĐÚNG' || rawVal === 'T') subObj[sub] = 'Đ';
+            else if (rawVal === 'S' || rawVal === 'SAI' || rawVal === 'F') subObj[sub] = 'S';
+          }
+          if (Object.keys(subObj).length > 0) {
+            normalizedP2[String(num)] = subObj;
+          }
+        }
+      }
+    }
+
+    const normalizedP3: Record<string, string> = {};
+    if (maxP3 > 0 && parsed?.p3 && typeof parsed.p3 === 'object') {
+      for (const [k, v] of Object.entries(parsed.p3)) {
+        const num = Number(k);
+        const val = String(v || '').trim().toUpperCase();
+        if (num >= 1 && num <= maxP3 && ['A', 'B', 'C', 'D'].includes(val)) {
+          normalizedP3[String(num)] = val;
+        }
+      }
+    }
+
+    const normalizedP4: Record<string, string> = {};
+    if (maxP4 > 0 && parsed?.p4 && typeof parsed.p4 === 'object') {
+      for (const [k, v] of Object.entries(parsed.p4)) {
+        const num = Number(k);
+        const rawVal = String(v ?? '').trim();
+        if (num >= 1 && num <= maxP4 && rawVal) {
+          normalizedP4[String(num)] = isP4Bubbles ? rawVal.charAt(0).toUpperCase() : rawVal;
+        }
+      }
+    }
+
+    const totalFound =
+      Object.keys(normalizedP1).length +
+      Object.keys(normalizedP2).length +
+      Object.keys(normalizedP3).length +
+      Object.keys(normalizedP4).length;
+
+    return {
+      totalFound,
+      keys: {
+        p1: normalizedP1,
+        p2: normalizedP2,
+        ...(maxP3 > 0 ? { p3: normalizedP3 } : {}),
+        ...(maxP4 > 0 ? { p4: normalizedP4 } : {}),
+      },
+    };
+  }
+
+  function buildAnswerKeyStructureHint(
+    maxP1: number,
+    maxP2: number,
+    maxP3: number,
+    maxP4: number,
+    isP4Bubbles: boolean
+  ): string {
+    return `- Phần I ("p1"): Trắc nghiệm 4 lựa chọn A, B, C, D. Khóa là số thứ tự câu dạng chuỗi ("1".."${maxP1}"), giá trị là "A" | "B" | "C" | "D". Tối đa ${maxP1} câu.${maxP2 > 0 ? `\n- Phần II ("p2"): Đúng/Sai. Khóa là số câu dạng chuỗi ("1".."${maxP2}"), giá trị là object gồm các khóa con "a","b","c","d" với giá trị "Đ" hoặc "S" (chuyển "D", "T", "Đúng" thành "Đ"; "F", "Sai" thành "S"). Tối đa ${maxP2} câu.` : '\n- Phần II ("p2"): trả về {}.'}${maxP3 > 0 ? `\n- Phần III ("p3"): Ghép nối chọn A, B, C, D. Khóa là số cặp dạng chuỗi ("1".."${maxP3}"), giá trị là "A" | "B" | "C" | "D". Tối đa ${maxP3} cặp.` : '\n- Phần III ("p3"): bỏ qua hoặc {}.'}${maxP4 > 0 ? `\n- Phần IV ("p4"): Điền khuyết / trả lời ngắn. Khóa là số câu dạng chuỗi ("1".."${maxP4}"), giá trị là ${isP4Bubbles ? 'một chữ cái "A" | "B" | "C" | "D"' : 'chuỗi từ khóa hoặc con số ngắn đúng như đáp án'}. Tối đa ${maxP4} câu.` : '\n- Phần IV ("p4"): bỏ qua hoặc {}.'}`;
+  }
+
+  // API 3: AI Answer Key Parser (Text)
   app.post('/api/parse-answer-key', async (req, res) => {
-    const { rawText, p1Count, p2Count, p3Count, p4Count, p4Mode } = req.body;
+    const { rawText, p1Count, p2Count, p3Count, p4Count, p4Mode } = req.body || {};
+    const trimmedInput = String(rawText || '').trim();
+    if (!trimmedInput) {
+      return res.status(400).json({
+        success: false,
+        error: 'Vui lòng dán nội dung đáp án trước khi trích xuất.',
+      });
+    }
+
     const maxP1 = Number(p1Count || 12);
     const maxP2 = Number(p2Count || 0);
     const maxP3 = Number(p3Count || 0);
@@ -236,97 +453,140 @@ Lưu ý: Chỉ trả về JSON nguyên bản không kèm markdown.`;
 
     try {
       const prompt = `Trích xuất ma trận đáp án trắc nghiệm từ văn bản thô sau:
-"${rawText}"
-Yêu cầu:
-- Phần I (Trắc nghiệm 4 lựa chọn A, B, C, D) tối đa ${maxP1} câu.${maxP2 > 0 ? `\n- Phần II (Đúng/Sai: a, b, c, d với giá trị Đ hoặc S) tối đa ${maxP2} câu.` : ''}${maxP3 > 0 ? `\n- Phần III (Ghép nối chọn A, B, C, D) tối đa ${maxP3} cặp.` : ''}${maxP4 > 0 ? `\n- Phần IV (Điền khuyết / trả lời ngắn: ${isP4Bubbles ? 'chữ cái A, B, C, D' : 'chuỗi từ khóa hoặc con số ngắn'}) tối đa ${maxP4} câu.` : ''}
+"""
+${trimmedInput}
+"""
 
-Trả về JSON cấu trúc:
+Cấu trúc mẫu phiếu cần trích xuất:
+${buildAnswerKeyStructureHint(maxP1, maxP2, maxP3, maxP4, isP4Bubbles)}
+
+Chỉ trả về JSON hợp lệ theo mẫu:
 {
   "p1": { "1": "A", "2": "B" },
-  "p2": {
-    "1": { "a": "Đ", "b": "S", "c": "Đ", "d": "S" }
-  }${maxP3 > 0 ? ',\n  "p3": { "1": "A", "2": "C" }' : ''}${maxP4 > 0 ? `,\n  "p4": { "1": "${isP4Bubbles ? 'A' : 'RAM'}" }` : ''}
-}
-Chỉ trả về JSON hợp lệ.`;
+  "p2": { "1": { "a": "Đ", "b": "S", "c": "Đ", "d": "S" } }${maxP3 > 0 ? ',\n  "p3": { "1": "A", "2": "C" }' : ''}${maxP4 > 0 ? `,\n  "p4": { "1": "${isP4Bubbles ? 'A' : 'RAM'}" }` : ''}
+}`;
 
-      const text = await callGeminiWithFallback(prompt);
-      const parsed = safeParseJson(text);
-      return res.json({ success: true, keys: parsed });
+      const text = await callGeminiInteraction({
+        prompt,
+        systemInstruction:
+          'Bạn là công cụ bóc tách bảng đáp án đề thi Việt Nam chính xác tuyệt đối. Không suy đoán hoặc tự thêm câu không có trong văn bản. Chỉ trả về JSON hợp lệ.',
+        timeoutMs: 25000,
+      });
+
+      const parsed = safeParseJson<Record<string, any>>(text);
+      const { totalFound, keys } = normalizeExtractedAnswerKey(
+        parsed,
+        maxP1,
+        maxP2,
+        maxP3,
+        maxP4,
+        isP4Bubbles
+      );
+
+      if (totalFound === 0) {
+        return res.status(422).json({
+          success: false,
+          error: 'Không nhận diện được đáp án hợp lệ nào từ văn bản đã dán. Vui lòng kiểm tra định dạng (VD: 1B, 2C, 3A...).',
+        });
+      }
+
+      return res.json({ success: true, keys });
     } catch (error: any) {
-      console.warn('Gemini parse key note:', error);
-      // Regex-based parser fallback supporting compact and sectioned Vietnamese key formats
-      const p1: Record<string, string> = {};
-      const p2: Record<string, Record<string, string>> = {};
-      const p3: Record<string, string> = {};
-      const p4: Record<string, string> = {};
-      const src = String(rawText || '');
+      const status = getErrorStatus(error);
+      const message = formatAiErrorMessage(error);
+      console.error('Gemini parse key failed:', error?.message || error);
+      return res.status(status).json({ success: false, error: message });
+    }
+  });
 
-      // Split into rough sections if headers exist so P3/P4 don't collide with P1 numbers
-      const p3HeaderMatch = src.match(/(?:phần\s*(?:iii|3)|ghép\s*nối)([\s\S]*?)(?=phần\s*(?:iv|4)|điền\s*khuyết|$)/i);
-      const p4HeaderMatch = src.match(/(?:phần\s*(?:iv|4)|điền\s*khuyết|trả\s*lời\s*ngắn)([\s\S]*)$/i);
-      const p1Scope = src.split(/phần\s*(?:ii|2|iii|3|iv|4)|ghép\s*nối|điền\s*khuyết/i)[0] || src;
+  // API 4: AI Answer Key Parser (Image / Photo)
+  app.post('/api/parse-answer-key-image', async (req, res) => {
+    const { imageDataUrl, p1Count, p2Count, p3Count, p4Count, p4Mode } = req.body || {};
+    const rawUrl = typeof imageDataUrl === 'string' ? imageDataUrl.trim() : '';
+    const match = rawUrl.match(/^data:(image\/(?:jpeg|jpg|png|webp|heic|heif));base64,([A-Za-z0-9+/=\s]+)$/i);
+    if (!match) {
+      return res.status(400).json({
+        success: false,
+        error: 'Ảnh đáp án không hợp lệ. Vui lòng chọn ảnh JPEG, PNG hoặc WEBP.',
+      });
+    }
 
-      const regexP1 = /(?:câu\s*|q\s*)?(\d{1,2})[\s.:\-–)]*([A-Da-d])(?![a-zA-ZÀ-ỹ])/gi;
-      let match: RegExpExecArray | null;
-      while ((match = regexP1.exec(p1Scope)) !== null) {
-        const num = Number(match[1]);
-        const val = match[2].toUpperCase();
-        if (num >= 1 && num <= maxP1) {
-          p1[String(num)] = val;
-        }
+    const mimeType = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
+    const base64Data = match[2].replace(/\s+/g, '');
+    if (base64Data.length < 100) {
+      return res.status(400).json({
+        success: false,
+        error: 'Dữ liệu ảnh trống hoặc bị lỗi. Vui lòng chụp/tải lại ảnh khác.',
+      });
+    }
+    if (base64Data.length > 14_000_000) {
+      return res.status(413).json({
+        success: false,
+        error: 'Ảnh quá lớn (vượt giới hạn ~10MB). Vui lòng chọn ảnh nhẹ hơn hoặc chụp gần bảng đáp án.',
+      });
+    }
+
+    const maxP1 = Number(p1Count || 12);
+    const maxP2 = Number(p2Count || 0);
+    const maxP3 = Number(p3Count || 0);
+    const maxP4 = Number(p4Count || 0);
+    const isP4Bubbles = p4Mode === 'bubbles';
+
+    try {
+      const prompt = `Đọc chính xác bảng đáp án in/viết tay trong ảnh này và trích xuất thành JSON.
+Nếu trong ảnh có ghi rõ mã đề (ví dụ "Mã đề: 101" hoặc "Đề 102"), ghi thêm trường "examCode".
+
+Cấu trúc mẫu phiếu cần trích xuất:
+${buildAnswerKeyStructureHint(maxP1, maxP2, maxP3, maxP4, isP4Bubbles)}
+
+Lưu ý:
+- Đọc cẩn thận từng dòng/cột, đặc biệt với bảng đáp án nhiều cột hoặc bảng ngang.
+- Nếu câu Phần II/III/IV trong ảnh đánh số nối tiếp sau Phần I (ví dụ Phần I có 12 câu, Phần II bắt đầu từ Câu 13), hãy chuẩn hóa khóa của mỗi phần bắt đầu lại từ "1".
+- Không bịa đáp án cho ô mờ hoặc không xuất hiện trong ảnh.
+
+Chỉ trả về JSON hợp lệ theo mẫu:
+{
+  "examCode": "101",
+  "p1": { "1": "A", "2": "B" },
+  "p2": { "1": { "a": "Đ", "b": "S", "c": "Đ", "d": "S" } }${maxP3 > 0 ? ',\n  "p3": { "1": "A", "2": "C" }' : ''}${maxP4 > 0 ? `,\n  "p4": { "1": "${isP4Bubbles ? 'A' : 'RAM'}" }` : ''}
+}`;
+
+      const text = await callGeminiInteraction({
+        prompt,
+        systemInstruction:
+          'Bạn là công cụ OCR bóc tách bảng đáp án đề thi Việt Nam chính xác tuyệt đối từ ảnh chụp. Chỉ trả về JSON hợp lệ, không kèm giải thích.',
+        timeoutMs: 35000,
+        image: { mimeType, data: base64Data },
+      });
+
+      const parsed = safeParseJson<Record<string, any>>(text);
+      const { totalFound, keys } = normalizeExtractedAnswerKey(
+        parsed,
+        maxP1,
+        maxP2,
+        maxP3,
+        maxP4,
+        isP4Bubbles
+      );
+
+      if (totalFound === 0) {
+        return res.status(422).json({
+          success: false,
+          error: 'Không đọc được đáp án rõ ràng từ ảnh. Vui lòng chụp thẳng góc, đủ sáng và rõ chữ hơn.',
+        });
       }
 
-      // Parse Part II blocks like "Câu 1: a) Đ b) S c) Đ d) S"
-      if (maxP2 > 0) {
-        const p2BlockRegex = /(?:câu\s*|bài\s*)?(\d{1,2})\s*[:.\-–]?\s*((?:[a-d]\s*[:.)\-–]?\s*[ĐDSđds]\s*[,;\s]*){2,4})/gi;
-        let p2Match: RegExpExecArray | null;
-        let autoP2Idx = 1;
-        while ((p2Match = p2BlockRegex.exec(src)) !== null) {
-          const rawNum = Number(p2Match[1]);
-          const targetIdx = rawNum >= 1 && rawNum <= maxP2 ? rawNum : (autoP2Idx <= maxP2 ? autoP2Idx : 0);
-          if (targetIdx > 0) {
-            const subMap: Record<string, string> = {};
-            const subRegex = /([a-d])\s*[:.)\-–]?\s*([ĐDSđds])/gi;
-            let subM: RegExpExecArray | null;
-            while ((subM = subRegex.exec(p2Match[2])) !== null) {
-              const subKey = subM[1].toLowerCase();
-              const rawVal = subM[2].toUpperCase();
-              subMap[subKey] = rawVal === 'D' ? 'Đ' : rawVal;
-            }
-            if (Object.keys(subMap).length > 0) {
-              p2[String(targetIdx)] = subMap;
-              autoP2Idx++;
-            }
-          }
-        }
-      }
+      const detectedExamCode =
+        typeof parsed?.examCode === 'string' && /^[A-Za-z0-9]{1,8}$/.test(parsed.examCode.trim())
+          ? parsed.examCode.trim()
+          : undefined;
 
-      // Parse Part III (Ghép nối) if section detected
-      if (maxP3 > 0 && p3HeaderMatch?.[1]) {
-        const regexP3 = /(?:cặp\s*|câu\s*)?(\d{1,2})[\s.:\-–)]*([A-Da-d])(?![a-zA-ZÀ-ỹ])/gi;
-        let p3Match: RegExpExecArray | null;
-        while ((p3Match = regexP3.exec(p3HeaderMatch[1])) !== null) {
-          const num = Number(p3Match[1]);
-          if (num >= 1 && num <= maxP3) {
-            p3[String(num)] = p3Match[2].toUpperCase();
-          }
-        }
-      }
-
-      // Parse Part IV (Điền khuyết) if section detected
-      if (maxP4 > 0 && p4HeaderMatch?.[1]) {
-        const regexP4 = /(?:câu\s*|ý\s*)?(\d{1,2})\s*[:.\-–)]\s*([^\n,;]+)/gi;
-        let p4Match: RegExpExecArray | null;
-        while ((p4Match = regexP4.exec(p4HeaderMatch[1])) !== null) {
-          const num = Number(p4Match[1]);
-          const val = p4Match[2].trim();
-          if (num >= 1 && num <= maxP4 && val) {
-            p4[String(num)] = isP4Bubbles ? val.charAt(0).toUpperCase() : val;
-          }
-        }
-      }
-
-      return res.json({ success: true, keys: { p1, p2, ...(maxP3 > 0 ? { p3 } : {}), ...(maxP4 > 0 ? { p4 } : {}) } });
+      return res.json({ success: true, keys, detectedExamCode });
+    } catch (error: any) {
+      const status = getErrorStatus(error);
+      const message = formatAiErrorMessage(error);
+      console.error('Gemini parse key image failed:', error?.message || error);
+      return res.status(status).json({ success: false, error: message });
     }
   });
 

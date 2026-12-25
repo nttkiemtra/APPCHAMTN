@@ -4,12 +4,15 @@ import {
   getDoc,
   getDocs,
   setDoc,
+  updateDoc,
   deleteDoc,
   query,
-  where
+  where,
+  orderBy,
+  limit
 } from 'firebase/firestore';
 import { auth, db } from './firebase';
-import { AppMember, MemberAuthStatus } from '../types';
+import { AdminAuditAction, AdminAuditLog, AppMember, MemberAuthStatus } from '../types';
 import { appAlert } from './dialogService';
 
 export const ROOT_ADMIN_EMAIL = 'nttkiemtra@gmail.com';
@@ -105,7 +108,8 @@ function getMemberCacheKey(email?: string | null): string | null {
  */
 export async function fetchMembersFromCloud(): Promise<AppMember[]> {
   const path = 'members';
-  const signedInEmail = auth.currentUser?.email?.trim().toLowerCase() || '';
+  const signedInUser = auth.currentUser;
+  const signedInEmail = signedInUser?.email?.trim().toLowerCase() || '';
 
   // Unauthenticated guests only see default public metadata (no cached private member lists)
   if (!signedInEmail) {
@@ -122,6 +126,38 @@ export async function fetchMembersFromCloud(): Promise<AppMember[]> {
   } catch (e) {
     console.warn('Local member cache read note:', e);
   }
+
+  const readOwnMemberDoc = async (): Promise<AppMember | null> => {
+    const ownDocRef = doc(db, path, emailToDocId(signedInEmail));
+    try {
+      const directSnap = await getDoc(ownDocRef);
+      if (directSnap.exists()) {
+        return directSnap.data() as AppMember;
+      }
+    } catch (err: any) {
+      const msg = String(err?.code || err?.message || '').toLowerCase();
+      // Right after mobile popup login, the ID token may still be propagating to Firestore.
+      // Force one token refresh and retry once before falling back.
+      if (msg.includes('permission-denied') || msg.includes('unauthenticated')) {
+        try {
+          await signedInUser?.getIdToken(true);
+          const retrySnap = await getDoc(ownDocRef);
+          if (retrySnap.exists()) {
+            return retrySnap.data() as AppMember;
+          }
+        } catch {
+          // Fall through to query fallback below
+        }
+      }
+    }
+
+    const ownSnap = await getDocs(query(collection(db, path), where('email', '==', signedInEmail)));
+    let matched: AppMember | null = null;
+    ownSnap.forEach(docSnap => {
+      if (!matched) matched = docSnap.data() as AppMember;
+    });
+    return matched;
+  };
 
   try {
     if (signedInEmail === ROOT_ADMIN_EMAIL) {
@@ -140,21 +176,39 @@ export async function fetchMembersFromCloud(): Promise<AppMember[]> {
         membersList = [...DEFAULT_MEMBERS];
       }
     } else {
-      // Signed-in teacher/delegated admin: query Firestore cleanly using allowed list filters
       const byIdMap = new Map<string, AppMember>();
-      const ownQuery = query(collection(db, path), where('email', '==', signedInEmail));
-      const ownSnap = await getDocs(ownQuery);
-      ownSnap.forEach(docSnap => {
-        const m = docSnap.data() as AppMember;
-        byIdMap.set(m.id, m);
-      });
-      const addedSnap = await getDocs(
-        query(collection(db, path), where('addedBy', '==', signedInEmail))
-      );
-      addedSnap.forEach(docSnap => {
-        const m = docSnap.data() as AppMember;
-        byIdMap.set(m.id, m);
-      });
+      const ownMember = await readOwnMemberDoc();
+      if (ownMember) {
+        byIdMap.set(ownMember.id || emailToDocId(ownMember.email), ownMember);
+      }
+
+      // Active delegated admins (role === 'admin' & status === 'active') can view ALL members
+      // and manage all teacher accounts across the organization.
+      if (ownMember && ownMember.role === 'admin' && ownMember.status === 'active') {
+        const loadAllMembers = async () => {
+          const allSnap = await getDocs(query(collection(db, path)));
+          allSnap.forEach(docSnap => {
+            const m = docSnap.data() as AppMember;
+            byIdMap.set(m.id || docSnap.id, m);
+          });
+        };
+        try {
+          await loadAllMembers();
+        } catch (adminListErr: any) {
+          const errMsg = String(adminListErr?.code || adminListErr?.message || '').toLowerCase();
+          if (errMsg.includes('permission-denied') || errMsg.includes('unauthenticated')) {
+            try {
+              await signedInUser?.getIdToken(true);
+              await loadAllMembers();
+            } catch (retryErr) {
+              console.warn('Delegated admin full member list retry note:', retryErr);
+            }
+          } else {
+            console.warn('Delegated admin full member list fetch note:', adminListErr);
+          }
+        }
+      }
+
       membersList = Array.from(byIdMap.values());
     }
   } catch (err) {
@@ -206,7 +260,7 @@ export async function saveMemberToCloud(member: AppMember): Promise<void> {
       const msg = String(err?.message || err?.code || '');
       if (msg.includes('permission-denied') || msg.includes('PERMISSION_DENIED')) {
         throw new Error(
-          `Không đủ quyền trên Cloud Firestore: Chỉ Quản trị viên tối cao (${ROOT_ADMIN_EMAIL}) mới có quyền cấp/sửa vai trò Quản trị viên hoặc chỉnh sửa thành viên do người khác tạo.`
+          `Không đủ quyền trên Cloud Firestore: Chỉ Quản trị viên tối cao (${ROOT_ADMIN_EMAIL}) mới có quyền cấp/sửa hoặc khóa tài khoản Quản trị viên khác.`
         );
       }
       throw new Error(`Không thể lưu thành viên lên đám mây: ${err?.message || err}`);
@@ -232,6 +286,67 @@ export async function saveMemberToCloud(member: AppMember): Promise<void> {
 }
 
 /**
+ * Performs a surgical field-level update (extend / lock / role change) via Firestore updateDoc
+ * so immutable fields like email and addedBy are never accidentally mutated.
+ */
+export async function updateMemberFieldsOnCloud(
+  member: AppMember,
+  patch: Partial<Pick<AppMember, 'displayName' | 'role' | 'startDate' | 'endDate' | 'status' | 'notes'>>
+): Promise<AppMember> {
+  const updatedAt = new Date().toISOString();
+  const cleanPatch: Record<string, any> = { updatedAt };
+  if (patch.displayName !== undefined) cleanPatch.displayName = patch.displayName.trim();
+  if (patch.role !== undefined) cleanPatch.role = patch.role;
+  if (patch.startDate !== undefined) cleanPatch.startDate = patch.startDate;
+  if (patch.endDate !== undefined) cleanPatch.endDate = patch.endDate;
+  if (patch.status !== undefined) cleanPatch.status = patch.status;
+  if (patch.notes !== undefined) cleanPatch.notes = patch.notes.trim();
+
+  if (auth.currentUser) {
+    try {
+      await updateDoc(doc(db, 'members', member.id), cleanPatch);
+    } catch (err: any) {
+      const code = String(err?.code || '').toLowerCase();
+      const msg = String(err?.message || err?.code || '');
+      if (code === 'not-found' || msg.includes('No document to update')) {
+        // Fallback for seeded root admin doc that hasn't been written to Firestore yet
+        await saveMemberToCloud({ ...member, ...cleanPatch } as AppMember);
+      } else if (msg.includes('permission-denied') || msg.includes('PERMISSION_DENIED')) {
+        throw new Error(
+          `Không đủ quyền trên Cloud Firestore: Chỉ Quản trị viên tối cao (${ROOT_ADMIN_EMAIL}) mới có quyền cấp/sửa hoặc khóa tài khoản Quản trị viên khác.`
+        );
+      } else {
+        throw new Error(`Không thể cập nhật thành viên lên đám mây: ${err?.message || err}`);
+      }
+    }
+  }
+
+  const mergedMember: AppMember = {
+    ...member,
+    ...cleanPatch
+  };
+
+  const scopedCacheKey = getMemberCacheKey(auth.currentUser?.email);
+  if (scopedCacheKey) {
+    try {
+      const cached = localStorage.getItem(scopedCacheKey);
+      let list: AppMember[] = cached ? JSON.parse(cached) : [...DEFAULT_MEMBERS];
+      const idx = list.findIndex(m => m.id === member.id || m.email.toLowerCase() === member.email.toLowerCase());
+      if (idx >= 0) {
+        list[idx] = mergedMember;
+      } else {
+        list.push(mergedMember);
+      }
+      localStorage.setItem(scopedCacheKey, JSON.stringify(list));
+    } catch (e) {
+      console.warn(e);
+    }
+  }
+
+  return mergedMember;
+}
+
+/**
  * Deletes a member from Cloud Firestore & per-Gmail localStorage cache
  */
 export async function deleteMemberFromCloud(memberId: string, memberEmail: string): Promise<boolean> {
@@ -247,7 +362,7 @@ export async function deleteMemberFromCloud(memberId: string, memberEmail: strin
       const msg = String(err?.message || err?.code || '');
       appAlert(
         msg.includes('permission-denied') || msg.includes('PERMISSION_DENIED')
-          ? `Không đủ quyền xóa thành viên này trên Cloud (chỉ Quản trị viên tối cao ${ROOT_ADMIN_EMAIL} hoặc người trực tiếp thêm mới được xóa).`
+          ? `Không đủ quyền xóa thành viên này trên Cloud (chỉ Quản trị viên tối cao ${ROOT_ADMIN_EMAIL} mới được xóa tài khoản Quản trị viên khác).`
           : `Không thể xóa thành viên trên đám mây: ${err?.message || err}`,
         'error'
       );
@@ -368,3 +483,69 @@ export function checkMemberAccess(
       : undefined
   };
 }
+
+const ADMIN_LOGS_COLLECTION = 'adminLogs';
+
+function clampAuditStr(val: string | undefined | null, maxLen: number): string {
+  const s = (val || '').trim();
+  return s.length > maxLen ? s.slice(0, maxLen) : s;
+}
+
+/**
+ * Best-effort immutable audit log entry for admin member management actions.
+ * Never blocks or fails the primary admin action if logging encounters a transient error.
+ */
+export async function logAdminAction(params: {
+  action: AdminAuditAction;
+  actorName?: string | null;
+  targetEmail: string;
+  targetName: string;
+  summary: string;
+}): Promise<void> {
+  const signedInUser = auth.currentUser;
+  const actorEmail = signedInUser?.email?.trim().toLowerCase() || '';
+  if (!signedInUser || !actorEmail) return;
+
+  const logId = `LOG_${Date.now()}_${Math.random().toString(36).slice(2, 7).toUpperCase()}`;
+  const entry: AdminAuditLog = {
+    id: logId,
+    action: params.action,
+    actorEmail: clampAuditStr(actorEmail, 256),
+    actorName: clampAuditStr(params.actorName || signedInUser.displayName || actorEmail, 128),
+    targetEmail: clampAuditStr(params.targetEmail.toLowerCase(), 256),
+    targetName: clampAuditStr(params.targetName || params.targetEmail, 128),
+    summary: clampAuditStr(params.summary, 512),
+    createdAt: new Date().toISOString()
+  };
+
+  try {
+    await setDoc(doc(db, ADMIN_LOGS_COLLECTION, logId), entry);
+  } catch (err) {
+    console.warn('Admin audit log write note:', err);
+  }
+}
+
+/**
+ * Fetches recent immutable admin audit log entries (strictly bounded to keep Firestore reads low).
+ */
+export async function fetchAdminLogsFromCloud(maxItems: number = 40): Promise<AdminAuditLog[]> {
+  const signedInUser = auth.currentUser;
+  if (!signedInUser) return [];
+
+  const capped = Math.max(1, Math.min(100, Math.floor(maxItems)));
+  const q = query(
+    collection(db, ADMIN_LOGS_COLLECTION),
+    orderBy('createdAt', 'desc'),
+    limit(capped)
+  );
+  const snap = await getDocs(q);
+  const logs: AdminAuditLog[] = [];
+  snap.forEach(docSnap => {
+    const data = docSnap.data() as AdminAuditLog;
+    if (data && data.id && data.action && data.createdAt) {
+      logs.push(data);
+    }
+  });
+  return logs;
+}
+
