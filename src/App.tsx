@@ -540,6 +540,9 @@ export default function App() {
   const inFlightArchivedHydrationsRef = useRef<Set<string>>(new Set());
   const idbHydratedAccountRef = useRef<string | null>(null);
   const [idbHydratedAccountKey, setIdbHydratedAccountKey] = useState<string | null>(null);
+  const savedProofImgDataRef = useRef<Map<string, string>>(new Map());
+  const confirmedIdbImageIdsRef = useRef<Set<string>>(new Set());
+  const idbImageSaveWarnedRef = useRef(false);
 
   // Single Active Session Lock & Auto-Sync state
   type SessionLockStatus = 'idle' | 'checking' | 'acquired' | 'conflict' | 'revoked' | 'readonly';
@@ -721,6 +724,9 @@ export default function App() {
     setFilterSessionId('ALL');
     setFilterClassName('ALL');
     setLocalImageIds(new Set());
+    savedProofImgDataRef.current.clear();
+    confirmedIdbImageIdsRef.current.clear();
+    idbImageSaveWarnedRef.current = false;
 
     // Switch IndexedDB proof image namespace before reading or hydrating images
     setActiveImageStoreNamespace(activeAccountKey);
@@ -811,6 +817,7 @@ export default function App() {
       if (cancelled) return;
       const ids = await getAllStoredProofImageIds().catch(() => new Set<string>());
       if (!cancelled) {
+        ids.forEach(id => confirmedIdbImageIdsRef.current.add(id));
         setLocalImageIds(ids);
       }
     })();
@@ -986,26 +993,41 @@ export default function App() {
   // Save records incrementally to IndexedDB (supports 10,000-50,000+ exams) + evict old base64 images from RAM
   useEffect(() => {
     if (loadedAccountKey !== activeAccountKey || activeAccountKey === 'guest') return;
-    const newlySavedIds: string[] = [];
     const recordsWithImgIndices: number[] = [];
 
     records.forEach((r, idx) => {
-      if (r.id && r.annotatedImgData) {
-        recordsWithImgIndices.push(idx);
-        void saveProofImage(r.id, r.annotatedImgData);
-        if (!localImageIds.has(r.id)) {
-          newlySavedIds.push(r.id);
+      if (!r.id || !r.annotatedImgData) return;
+      recordsWithImgIndices.push(idx);
+      const dataUrl = r.annotatedImgData;
+      // Avoid rewriting unchanged base64 images on every state tick during batch grading
+      if (savedProofImgDataRef.current.get(r.id) === dataUrl) return;
+      savedProofImgDataRef.current.set(r.id, dataUrl);
+      const targetAcct = activeAccountKey;
+      void saveProofImage(r.id, dataUrl, targetAcct).then(ok => {
+        if (activeAccountKeyRef.current !== targetAcct) return;
+        if (ok) {
+          confirmedIdbImageIdsRef.current.add(r.id);
+          setLocalImageIds(prev => {
+            if (prev.has(r.id)) return prev;
+            const next = new Set(prev);
+            next.add(r.id);
+            return next;
+          });
+        } else {
+          if (savedProofImgDataRef.current.get(r.id) === dataUrl) {
+            savedProofImgDataRef.current.delete(r.id);
+          }
+          if (!idbImageSaveWarnedRef.current) {
+            idbImageSaveWarnedRef.current = true;
+            appToast(
+              'Bộ nhớ trình duyệt không thể lưu ảnh bài thi (có thể đầy dung lượng hoặc đang chặn IndexedDB). Vui lòng bấm Đồng bộ Google Drive ngay để không mất ảnh!',
+              'error',
+              8000
+            );
+          }
         }
-      }
-    });
-
-    if (newlySavedIds.length > 0) {
-      setLocalImageIds(prev => {
-        const next = new Set(prev);
-        newlySavedIds.forEach(id => next.add(id));
-        return next;
       });
-    }
+    });
 
     // Async O(changed) differential write into IndexedDB (zero main-thread freeze & no 5MB ceiling)
     const idbCommittedPromise =
@@ -1043,8 +1065,8 @@ export default function App() {
       });
     }
 
-    // Bounded RAM eviction: keep at most 15 in-memory base64 images in React state
-    // (older images are already safely stored in IndexedDB and re-hydrate in <5ms on demand)
+    // Bounded RAM eviction: keep at most 15 in-memory base64 images in React state,
+    // and NEVER evict an image until IndexedDB has confirmed it is committed on disk.
     const MAX_IN_MEMORY_RECORD_IMAGES = 15;
     if (recordsWithImgIndices.length > MAX_IN_MEMORY_RECORD_IMAGES) {
       const keepIds = new Set<string>();
@@ -1063,7 +1085,11 @@ export default function App() {
       setRecords(prev => {
         let changed = false;
         const next = prev.map(r => {
-          if (r.annotatedImgData && !keepIds.has(r.id)) {
+          if (
+            r.annotatedImgData &&
+            !keepIds.has(r.id) &&
+            confirmedIdbImageIdsRef.current.has(r.id)
+          ) {
             changed = true;
             const { annotatedImgData: _evicted, ...rest } = r;
             return rest as GradedRecord;
@@ -1148,13 +1174,17 @@ export default function App() {
       try {
         const downloaded = await downloadSyncedExamImageFromDrive(rec.driveFileId!, interactive);
         if (downloaded) {
-          await saveProofImage(rec.id, downloaded);
-          setLocalImageIds(prev => {
-            if (prev.has(rec.id)) return prev;
-            const next = new Set(prev);
-            next.add(rec.id);
-            return next;
-          });
+          const savedOk = await saveProofImage(rec.id, downloaded, activeAccountKeyRef.current);
+          if (savedOk) {
+            savedProofImgDataRef.current.set(rec.id, downloaded);
+            confirmedIdbImageIdsRef.current.add(rec.id);
+            setLocalImageIds(prev => {
+              if (prev.has(rec.id)) return prev;
+              const next = new Set(prev);
+              next.add(rec.id);
+              return next;
+            });
+          }
           setProofModalRecord(prev =>
             prev && prev.id === rec.id && !prev.annotatedImgData
               ? { ...prev, annotatedImgData: downloaded }
@@ -1487,6 +1517,8 @@ export default function App() {
       if (!confirmed) return false;
     }
     deleteProofImage(id);
+    savedProofImgDataRef.current.delete(id);
+    confirmedIdbImageIdsRef.current.delete(id);
     setLocalImageIds(prev => {
       if (!prev.has(id)) return prev;
       const next = new Set(prev);
@@ -1523,6 +1555,8 @@ export default function App() {
     bgRestoreRunIdRef.current++;
     setBgRestoreProgress(null);
     clearAllProofImages();
+    savedProofImgDataRef.current.clear();
+    confirmedIdbImageIdsRef.current.clear();
     setLocalImageIds(new Set());
     setRecords([]);
     if (activeAccountKey !== 'guest' && prevRecords.length > 0) {
@@ -1966,6 +2000,10 @@ export default function App() {
   const handleStripSessionImages = (sessionId: string) => {
     const sessionRecordIds = records.filter(r => r.sessionId === sessionId).map(r => r.id);
     deleteProofImages(sessionRecordIds);
+    sessionRecordIds.forEach(id => {
+      savedProofImgDataRef.current.delete(id);
+      confirmedIdbImageIdsRef.current.delete(id);
+    });
     setLocalImageIds(prev => {
       const next = new Set(prev);
       sessionRecordIds.forEach(id => next.delete(id));
@@ -1984,6 +2022,10 @@ export default function App() {
   const handleDeleteSingleSession = (sessionId: string) => {
     const sessionRecordIds = records.filter(r => r.sessionId === sessionId).map(r => r.id);
     deleteProofImages(sessionRecordIds);
+    sessionRecordIds.forEach(id => {
+      savedProofImgDataRef.current.delete(id);
+      confirmedIdbImageIdsRef.current.delete(id);
+    });
     setLocalImageIds(prev => {
       const next = new Set(prev);
       sessionRecordIds.forEach(id => next.delete(id));
@@ -2059,6 +2101,20 @@ export default function App() {
 
   // Hydrate missing images (from IndexedDB or Google Drive) before building ZIP archive
   const hydrateRecordsForZip = async (targetRecords: GradedRecord[]): Promise<GradedRecord[]> => {
+    const acctKey = activeAccountKeyRef.current;
+    if (acctKey && acctKey !== 'guest') {
+      const recovered = await migrateLegacyImagesToNamespace(
+        acctKey,
+        targetRecords.map(r => r.id),
+        userRef.current?.uid ? [userRef.current.uid] : []
+      ).catch(() => 0);
+      if (recovered > 0) {
+        const ids = await getAllStoredProofImageIds().catch(() => new Set<string>());
+        ids.forEach(id => confirmedIdbImageIdsRef.current.add(id));
+        setLocalImageIds(ids);
+      }
+    }
+
     const needsHydration = targetRecords.some(r => !r.annotatedImgData);
     if (!needsHydration) return targetRecords;
 
@@ -2103,10 +2159,19 @@ export default function App() {
     const hydratedRecs = await hydrateRecordsForZip(targetRecs);
     const classes = Array.from(new Set(hydratedRecs.map(r => r.className).filter(Boolean)));
     const labelClass = classes.length === 1 ? classes[0] : `${classes.length}_Lop`;
-    await exportResultsZip(hydratedRecs, sessions, {
+    const zipSummary = await exportResultsZip(hydratedRecs, sessions, {
       ...targetSess,
       className: labelClass
     });
+    if (zipSummary.missingImages > 0) {
+      appAlert(
+        `Đã tải file ZIP (${zipSummary.includedImages}/${zipSummary.totalRecords} ảnh).\n\nLưu ý: Có ${zipSummary.missingImages} bài thi hiện không còn ảnh trong bộ nhớ trình duyệt này và cũng chưa có ảnh trên Google Drive (chỉ giữ điểm số & đáp án).`,
+        'warning',
+        'Tải ZIP Thiếu Ảnh'
+      );
+    } else {
+      appToast(`Đã tải ZIP đầy đủ ${zipSummary.includedImages}/${zipSummary.totalRecords} ảnh bài thi.`, 'success');
+    }
   };
 
   const sanitizeFilenamePart = (val: string) =>
@@ -2196,10 +2261,19 @@ export default function App() {
     const hydratedRecords = await hydrateRecordsForZip(targetRecords);
     const labelClass = getExportClassLabel(hydratedRecords, overrideClassName);
     const targetSession = getExportSession(hydratedRecords, overrideSessionId);
-    await exportResultsZip(hydratedRecords, sessions, {
+    const zipSummary = await exportResultsZip(hydratedRecords, sessions, {
       ...targetSession,
       className: labelClass
     });
+    if (zipSummary.missingImages > 0) {
+      appAlert(
+        `Đã tải file ZIP (${zipSummary.includedImages}/${zipSummary.totalRecords} ảnh).\n\nLưu ý: Có ${zipSummary.missingImages} bài thi hiện không còn ảnh trong bộ nhớ trình duyệt này và cũng chưa có ảnh trên Google Drive (chỉ giữ điểm số & đáp án).`,
+        'warning',
+        'Tải ZIP Thiếu Ảnh'
+      );
+    } else {
+      appToast(`Đã tải ZIP đầy đủ ${zipSummary.includedImages}/${zipSummary.totalRecords} ảnh bài thi.`, 'success');
+    }
   };
 
   // Import previously exported .ZIP or .JSON results into Sổ Điểm for viewing and re-grading
@@ -2368,13 +2442,37 @@ export default function App() {
         exportedCsvCount++;
       }
 
-      const imgSummary =
-        syncResult && syncResult.syncedImages > 0
-          ? ` • Đã tải thêm ${syncResult.syncedImages} ảnh bài thi.`
-          : '';
-      const warningSuffix = syncResult?.driveWarning
-        ? `\n\nLưu ý ảnh: ${syncResult.driveWarning}`
-        : '';
+      const latestStoredIds = await getAllStoredProofImageIds().catch(() => new Set<string>());
+      const latestById = new Map(recordsRef.current.map(r => [r.id, r]));
+      const missingEverywhereCount = targetRecords.filter(r => {
+        const latest = latestById.get(r.id) || r;
+        const hasDrive = Boolean(latest.driveFileId);
+        const hasLocal = Boolean(latest.annotatedImgData) || latestStoredIds.has(latest.id);
+        return !hasDrive && !hasLocal;
+      }).length;
+      const syncedOnDriveCount = targetRecords.filter(r => {
+        const latest = latestById.get(r.id) || r;
+        return Boolean(latest.driveFileId);
+      }).length;
+
+      const imgParts: string[] = [];
+      if (syncResult && syncResult.syncedImages > 0) {
+        imgParts.push(`Đã tải thêm ${syncResult.syncedImages} ảnh bài thi.`);
+      } else if (syncedOnDriveCount > 0) {
+        imgParts.push(`Đã có ${syncedOnDriveCount}/${targetRecords.length} ảnh trên Drive.`);
+      }
+      const imgSummary = imgParts.length > 0 ? ` • ${imgParts.join(' ')}` : '';
+      const warningMessages: string[] = [];
+      if (syncResult?.driveWarning) {
+        warningMessages.push(syncResult.driveWarning);
+      }
+      if (missingEverywhereCount > 0) {
+        warningMessages.push(
+          `Có ${missingEverywhereCount}/${targetRecords.length} bài thi không còn ảnh trong trình duyệt này và chưa từng được lưu lên Drive (nên không thể tạo file ảnh).`
+        );
+      }
+      const warningSuffix =
+        warningMessages.length > 0 ? `\n\nLưu ý ảnh: ${warningMessages.join(' • ')}` : '';
       const destPreview =
         grouped.size === 1
           ? (() => {
@@ -2385,8 +2483,8 @@ export default function App() {
 
       appAlert(
         `Đã lưu ${exportedCsvCount} bảng điểm CSV vào "${destPreview}"${imgSummary}${warningSuffix}`,
-        syncResult?.driveWarning ? 'warning' : 'success',
-        syncResult?.driveWarning ? 'Đồng Bộ Có Lưu Ý' : 'Đồng Bộ Google Drive Thành Công'
+        warningMessages.length > 0 ? 'warning' : 'success',
+        warningMessages.length > 0 ? 'Đồng Bộ Có Lưu Ý (Thiếu Ảnh)' : 'Đồng Bộ Google Drive Thành Công'
       );
     } catch (err: any) {
       console.warn('Drive export note:', err);
@@ -2700,6 +2798,13 @@ export default function App() {
       }
     }
 
+    if (acctKey && acctKey !== 'guest' && currentRecords.length > 0) {
+      await migrateLegacyImagesToNamespace(
+        acctKey,
+        currentRecords.map(r => r.id),
+        currentUser?.uid ? [currentUser.uid] : []
+      ).catch(() => 0);
+    }
     const storedImageIds = await getAllStoredProofImageIds();
 
     // Group current records by sessionId and ensure synthetic parent sessions exist for orphan records

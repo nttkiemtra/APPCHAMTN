@@ -101,6 +101,12 @@ function formatScoreForFile(score: number): string {
   return num.toFixed(2).replace(/\.?0+$/, '').replace('.', ',');
 }
 
+export interface ZipExportSummary {
+  totalRecords: number;
+  includedImages: number;
+  missingImages: number;
+}
+
 /**
  * Exports target records + annotated exam images + CSV + full omr_data.json inside a single ZIP file,
  * automatically grouped into per-class folders with descriptive SBD/name/code/score filenames.
@@ -109,7 +115,7 @@ export async function exportResultsZip(
   targetRecords: GradedRecord[],
   sessions: ExamSession[],
   activeSession: ExamSession
-): Promise<void> {
+): Promise<ZipExportSummary> {
   const zip = new JSZip();
   const cleanSession = sanitizeFilePart(activeSession.name || 'Dot_Cham');
   const cleanClass = sanitizeFilePart(activeSession.className || 'Cac_Lop');
@@ -128,6 +134,8 @@ export async function exportResultsZip(
   const usedPaths = new Set<string>();
   const exportedRecords: ExportedRecordPayload[] = [];
   const multipleClasses = byClass.size > 1;
+  let includedImages = 0;
+  let missingImages = 0;
 
   const sortedClasses = Array.from(byClass.keys()).sort((a, b) => a.localeCompare(b, 'vi'));
   for (const clsName of sortedClasses) {
@@ -152,15 +160,18 @@ export async function exportResultsZip(
       }
       usedPaths.add(`${safeClsFolder}/${candidateName}`);
 
-      if (rec.annotatedImgData && rec.annotatedImgData.startsWith('data:image/')) {
-        const base64Data = rec.annotatedImgData.replace(/^data:image\/(png|jpeg|jpg|webp);base64,/, '');
+      const imgRaw = typeof rec.annotatedImgData === 'string' ? rec.annotatedImgData.trim() : '';
+      if (imgRaw && /^data:image\/[a-zA-Z0-9.+-]+;base64,/i.test(imgRaw)) {
+        const base64Data = imgRaw.replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/i, '');
         clsFolder?.file(candidateName, base64Data, { base64: true });
+        includedImages++;
         const { annotatedImgData: _omit, ...withoutImg } = rec;
         exportedRecords.push({
           ...withoutImg,
           zipImagePath: `${rootFolderName}/${safeClsFolder}/${candidateName}`
         });
       } else {
+        missingImages++;
         exportedRecords.push({ ...rec });
       }
     });
@@ -195,6 +206,12 @@ export async function exportResultsZip(
   a.click();
   document.body.removeChild(a);
   URL.revokeObjectURL(url);
+
+  return {
+    totalRecords: targetRecords.length,
+    includedImages,
+    missingImages
+  };
 }
 
 /**

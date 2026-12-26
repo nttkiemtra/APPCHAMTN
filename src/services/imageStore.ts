@@ -71,8 +71,16 @@ function getDb(): Promise<IDBDatabase> {
       };
 
       request.onsuccess = () => {
+        const db = request.result;
+        db.onclose = () => {
+          dbPromise = null;
+        };
+        db.onversionchange = () => {
+          db.close();
+          dbPromise = null;
+        };
         idbHealthy = true;
-        resolve(request.result);
+        resolve(db);
       };
 
       request.onerror = () => {
@@ -96,18 +104,36 @@ function getDb(): Promise<IDBDatabase> {
 }
 
 /**
- * Migrates unscoped legacy proof images (keys without "::") belonging to the verified owner
- * into that account's isolated namespace and removes the bare legacy keys.
+ * Migrates unscoped legacy proof images (keys without "::") or optional owner fallback namespaces
+ * (e.g. Firebase UID used before email resolved) into the active account's isolated namespace.
+ * Never scans other users' email namespaces.
  */
 export async function migrateLegacyImagesToNamespace(
   namespace: string,
-  recordIds: string[]
-): Promise<void> {
+  recordIds: string[],
+  fallbackNamespaces: string[] = []
+): Promise<number> {
   const targetNs = normalizeNamespace(namespace);
-  if (targetNs === 'guest' || !recordIds || recordIds.length === 0) return;
+  if (targetNs === 'guest' || !recordIds || recordIds.length === 0) return 0;
 
   const uniqueIds = Array.from(new Set(recordIds.filter(Boolean)));
-  if (uniqueIds.length === 0) return;
+  if (uniqueIds.length === 0) return 0;
+
+  const extraNs = Array.from(
+    new Set(
+      fallbackNamespaces
+        .map(n => normalizeNamespace(n))
+        .filter(n => n && n !== 'guest' && n !== targetNs)
+    )
+  );
+
+  let recoveredCount = 0;
+
+  const candidateKeysForId = (id: string): string[] => {
+    const keys: string[] = [id];
+    extraNs.forEach(ns => keys.push(toScopedKey(id, ns)));
+    return keys;
+  };
 
   try {
     const db = await getDb();
@@ -117,15 +143,29 @@ export async function migrateLegacyImagesToNamespace(
 
       uniqueIds.forEach(id => {
         const scopedKey = toScopedKey(id, targetNs);
-        const getReq = store.get(id);
-        getReq.onsuccess = () => {
-          const val = getReq.result as string | undefined;
-          if (val) {
-            store.put(val, scopedKey);
-            store.delete(id);
-            memoryFallback.set(scopedKey, val);
-            memoryFallback.delete(id);
-          }
+        const existingReq = store.get(scopedKey);
+        existingReq.onsuccess = () => {
+          if (existingReq.result) return;
+          const candidates = candidateKeysForId(id);
+          const tryNext = (idx: number) => {
+            if (idx >= candidates.length) return;
+            const srcKey = candidates[idx];
+            const getReq = store.get(srcKey);
+            getReq.onsuccess = () => {
+              const val = getReq.result as string | undefined;
+              if (val) {
+                store.put(val, scopedKey);
+                store.delete(srcKey);
+                memoryFallback.set(scopedKey, val);
+                memoryFallback.delete(srcKey);
+                recoveredCount++;
+              } else {
+                tryNext(idx + 1);
+              }
+            };
+            getReq.onerror = () => tryNext(idx + 1);
+          };
+          tryNext(0);
         };
       });
 
@@ -135,40 +175,81 @@ export async function migrateLegacyImagesToNamespace(
   } catch {
     // Fallback: migrate in-memory entries if any
     uniqueIds.forEach(id => {
-      const val = memoryFallback.get(id);
-      if (val) {
-        memoryFallback.set(toScopedKey(id, targetNs), val);
-        memoryFallback.delete(id);
+      const scopedKey = toScopedKey(id, targetNs);
+      if (memoryFallback.has(scopedKey)) return;
+      for (const srcKey of candidateKeysForId(id)) {
+        const val = memoryFallback.get(srcKey);
+        if (val) {
+          memoryFallback.set(scopedKey, val);
+          memoryFallback.delete(srcKey);
+          recoveredCount++;
+          break;
+        }
       }
     });
   }
+
+  return recoveredCount;
 }
 
 /**
- * Save an annotated sheet image dataUrl to IndexedDB under the active Gmail namespace
+ * Save an annotated sheet image dataUrl to IndexedDB under the active Gmail namespace.
+ * Returns true ONLY when IndexedDB confirms the write transaction committed on disk.
  */
-export async function saveProofImage(recordId: string, dataUrl: string): Promise<void> {
-  if (!recordId || !dataUrl || activeNamespace === 'guest') return;
+export async function saveProofImage(
+  recordId: string,
+  dataUrl: string,
+  namespaceOverride?: string | null
+): Promise<boolean> {
+  const targetNs = namespaceOverride ? normalizeNamespace(namespaceOverride) : activeNamespace;
+  if (!recordId || !dataUrl || targetNs === 'guest') return false;
 
-  const scopedKey = toScopedKey(recordId);
+  const scopedKey = toScopedKey(recordId, targetNs);
 
   // Cache in bounded LRU memory for instant lookup without bloating mobile RAM
   cacheImageInMemory(scopedKey, dataUrl);
 
   try {
     const db = await getDb();
-    return new Promise((resolve) => {
+    return await new Promise<boolean>((resolve) => {
+      let settled = false;
+      const done = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        resolve(ok);
+      };
+
       const tx = db.transaction(STORE_NAME, 'readwrite');
       const store = tx.objectStore(STORE_NAME);
       const req = store.put(dataUrl, scopedKey);
-      req.onsuccess = () => resolve();
+
       req.onerror = () => {
+        idbHealthy = false;
+        memoryFallback.set(scopedKey, dataUrl);
         console.warn('Failed to put image into IndexedDB:', req.error);
-        resolve(); // Don't throw, memory fallback has it
+      };
+      tx.oncomplete = () => {
+        idbHealthy = true;
+        done(true);
+      };
+      tx.onerror = () => {
+        idbHealthy = false;
+        memoryFallback.set(scopedKey, dataUrl);
+        console.warn('IndexedDB image write transaction error:', tx.error);
+        done(false);
+      };
+      tx.onabort = () => {
+        idbHealthy = false;
+        memoryFallback.set(scopedKey, dataUrl);
+        console.warn('IndexedDB image write transaction aborted:', tx.error);
+        done(false);
       };
     });
-  } catch {
-    // Memory fallback already has it
+  } catch (err) {
+    idbHealthy = false;
+    memoryFallback.set(scopedKey, dataUrl);
+    console.warn('IndexedDB unavailable when saving proof image:', err);
+    return false;
   }
 }
 
@@ -247,27 +328,59 @@ export async function deleteProofImage(recordId: string): Promise<void> {
 }
 
 /**
- * Save a clean unannotated warped sheet image (used selectively for error/doubtful papers)
+ * Save a clean unannotated warped sheet image (used selectively for error/doubtful papers).
+ * Returns true ONLY when IndexedDB confirms the write transaction committed on disk.
  */
-export async function saveCleanSheetImage(recordId: string, dataUrl: string): Promise<void> {
-  if (!recordId || !dataUrl || activeNamespace === 'guest') return;
-  const scopedKey = toCleanScopedKey(recordId);
+export async function saveCleanSheetImage(
+  recordId: string,
+  dataUrl: string,
+  namespaceOverride?: string | null
+): Promise<boolean> {
+  const targetNs = namespaceOverride ? normalizeNamespace(namespaceOverride) : activeNamespace;
+  if (!recordId || !dataUrl || targetNs === 'guest') return false;
+  const scopedKey = toCleanScopedKey(recordId, targetNs);
   cacheImageInMemory(scopedKey, dataUrl);
 
   try {
     const db = await getDb();
-    return new Promise((resolve) => {
+    return await new Promise<boolean>((resolve) => {
+      let settled = false;
+      const done = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        resolve(ok);
+      };
+
       const tx = db.transaction(STORE_NAME, 'readwrite');
       const store = tx.objectStore(STORE_NAME);
       const req = store.put(dataUrl, scopedKey);
-      req.onsuccess = () => resolve();
       req.onerror = () => {
+        idbHealthy = false;
+        memoryFallback.set(scopedKey, dataUrl);
         console.warn('Failed to put clean original image into IndexedDB:', req.error);
-        resolve();
+      };
+      tx.oncomplete = () => {
+        idbHealthy = true;
+        done(true);
+      };
+      tx.onerror = () => {
+        idbHealthy = false;
+        memoryFallback.set(scopedKey, dataUrl);
+        console.warn('IndexedDB clean image write transaction error:', tx.error);
+        done(false);
+      };
+      tx.onabort = () => {
+        idbHealthy = false;
+        memoryFallback.set(scopedKey, dataUrl);
+        console.warn('IndexedDB clean image write transaction aborted:', tx.error);
+        done(false);
       };
     });
-  } catch {
-    // Memory fallback already has it
+  } catch (err) {
+    idbHealthy = false;
+    memoryFallback.set(scopedKey, dataUrl);
+    console.warn('IndexedDB unavailable when saving clean image:', err);
+    return false;
   }
 }
 
