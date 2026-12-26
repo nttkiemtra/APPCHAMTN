@@ -14,7 +14,11 @@ import {
 } from 'lucide-react';
 import { ExamTemplate, GradedRecord, Language } from '../types';
 import { fetchIndividualStudentFeedback, StudentAIFeedback } from '../services/gemini';
-import { createDriveFolder, uploadFileToDrive } from '../services/drive';
+import {
+  getOrCreateSyncFolder,
+  getOrCreateSessionClassSyncFolder,
+  upsertFileInSyncFolder
+} from '../services/drive';
 import { appAlert, appConfirm, appToast } from '../services/dialogService';
 import { calculateTemplateMaxScore, formatRecordPartScore } from '../services/omr';
 
@@ -135,8 +139,13 @@ export const StudentScorecardModal: React.FC<StudentScorecardModalProps> = ({
 
     setIsSavingToDrive(true);
     try {
-      const folderName = `OMR_Diem_${record.className}_${record.sessionName || 'KiemTra'}`;
-      const folderId = await createDriveFolder(folderName);
+      const rootSyncId = await getOrCreateSyncFolder(true);
+      const folderId = await getOrCreateSessionClassSyncFolder(
+        rootSyncId,
+        record.sessionName || 'Đợt chấm',
+        record.className || 'Chưa phân lớp',
+        true
+      );
 
       const esc = (val: unknown): string =>
         String(val ?? '')
@@ -251,10 +260,12 @@ export const StudentScorecardModal: React.FC<StudentScorecardModalProps> = ({
       `;
 
       const fileName = `PhieuDiem_${record.className}_${record.studentName.replace(/\s+/g, '_')}_M${record.examCode}.html`;
-      const res = await uploadFileToDrive(fileName, 'text/html', htmlContent, folderId);
+      const res = await upsertFileInSyncFolder(fileName, 'text/html', htmlContent, folderId, true);
       setDriveLink(res.webViewLink || '#');
       appToast(
-        isVi ? `Đã lưu thành công phiếu báo điểm của em ${record.studentName} vào Google Drive!` : 'Saved scorecard to Google Drive!',
+        isVi
+          ? `Đã lưu phiếu điểm của ${record.studentName} vào OMR_Data_Sync / ${record.sessionName || 'Đợt chấm'} / ${record.className}!`
+          : 'Saved scorecard to OMR_Data_Sync on Google Drive!',
         'success'
       );
     } catch (err: any) {

@@ -417,11 +417,13 @@ export const OMR_SYNC_FOLDER_NAME = 'OMR_Data_Sync';
 const syncFolderIdByUid = new Map<string, string>();
 const syncSubfolderIdCache = new Map<string, string>();
 const syncJsonFileIdCache = new Map<string, string>();
+const inFlightFolderPromises = new Map<string, Promise<string>>();
 
 export function clearSyncFolderCache() {
   syncFolderIdByUid.clear();
   syncSubfolderIdCache.clear();
   syncJsonFileIdCache.clear();
+  inFlightFolderPromises.clear();
 }
 
 function isDriveAuthFailureStatus(status: number, errBody?: any): boolean {
@@ -514,7 +516,7 @@ async function requirePrimarySyncToken(interactive: boolean): Promise<string> {
   return token;
 }
 
-function sanitizeDriveFolderName(val: string, fallback: string, maxLen: number = 80): string {
+export function sanitizeDriveFolderName(val: string, fallback: string, maxLen: number = 80): string {
   const cleaned = (val || '')
     .trim()
     .replace(/[\\/:*?"<>|]/g, '-')
@@ -523,7 +525,7 @@ function sanitizeDriveFolderName(val: string, fallback: string, maxLen: number =
   return cleaned.length > maxLen ? cleaned.slice(0, maxLen).trim() : cleaned;
 }
 
-function formatSyncClassFolderName(className: string): string {
+export function formatSyncClassFolderName(className: string): string {
   const cleaned = sanitizeDriveFolderName(className, '', 48);
   if (!cleaned) return 'Chưa phân lớp';
   if (/^(lớp|lop)\b/i.test(cleaned)) {
@@ -534,7 +536,8 @@ function formatSyncClassFolderName(className: string): string {
 
 /**
  * Finds or creates a child folder directly inside `parentId` on the signed-in user's Google Drive,
- * caching the folderId in memory per user UID + parent + folder name.
+ * caching the folderId in memory AND deduplicating concurrent in-flight requests so parallel workers
+ * never create duplicate folders with the same name.
  */
 async function getOrCreateDriveSubfolder(
   parentId: string,
@@ -545,6 +548,12 @@ async function getOrCreateDriveSubfolder(
   const cacheKey = `${uid}::${parentId}::${folderName.toLowerCase()}`;
   const cached = syncSubfolderIdCache.get(cacheKey);
   if (cached) return cached;
+
+  const existingInFlight = inFlightFolderPromises.get(cacheKey);
+  if (existingInFlight) return existingInFlight;
+
+  const promise = (async () => {
+    try {
 
   const queryChildFolder = async (token: string): Promise<Response> => {
     const q = `'${escapeDriveQueryValue(parentId)}' in parents and name = '${escapeDriveQueryValue(folderName)}' and mimeType = '${DRIVE_FOLDER_MIME}' and trashed = false`;
@@ -614,10 +623,105 @@ async function getOrCreateDriveSubfolder(
     );
   }
 
-  const created = await createRes.json();
-  const newFolderId: string = created.id;
-  syncSubfolderIdCache.set(cacheKey, newFolderId);
-  return newFolderId;
+      const created = await createRes.json();
+      const newFolderId: string = created.id;
+      syncSubfolderIdCache.set(cacheKey, newFolderId);
+      return newFolderId;
+    } finally {
+      inFlightFolderPromises.delete(cacheKey);
+    }
+  })();
+
+  inFlightFolderPromises.set(cacheKey, promise);
+  return promise;
+}
+
+/**
+ * Creates or updates a file by exact name inside a canonical OMR_Data_Sync subfolder
+ * using the primary signed-in sync token so repeated exports overwrite cleanly without duplicates.
+ */
+export async function upsertFileInSyncFolder(
+  fileName: string,
+  mimeType: string,
+  content: string | Blob,
+  folderId: string,
+  interactive: boolean = true
+): Promise<DriveUploadResult> {
+  const token = await requirePrimarySyncToken(interactive);
+
+  let existingFileId: string | null = null;
+  try {
+    const q = `'${escapeDriveQueryValue(folderId)}' in parents and name = '${escapeDriveQueryValue(fileName)}' and trashed = false`;
+    const params = new URLSearchParams({
+      q,
+      fields: 'files(id,name,webViewLink)',
+      pageSize: '5',
+      spaces: 'drive'
+    });
+    const listRes = await fetch(`https://www.googleapis.com/drive/v3/files?${params.toString()}`, {
+      headers: { Authorization: `Bearer ${token}` }
+    });
+    if (listRes.ok) {
+      const listData = await listRes.json();
+      existingFileId = listData?.files?.[0]?.id || null;
+    }
+  } catch {
+    // Fall back to creating a new file if lookup fails transiently
+  }
+
+  const boundary = '-------omrupsert314159265358979';
+  const delimiter = `\r\n--${boundary}\r\n`;
+  const closeDelimiter = `\r\n--${boundary}--`;
+  const metadata: Record<string, any> = existingFileId
+    ? { name: fileName }
+    : { name: fileName, parents: [folderId] };
+
+  let body: BodyInit;
+  if (typeof content === 'string') {
+    body =
+      delimiter +
+      'Content-Type: application/json; charset=UTF-8\r\n\r\n' +
+      JSON.stringify(metadata) +
+      delimiter +
+      `Content-Type: ${mimeType}; charset=UTF-8\r\n\r\n` +
+      content +
+      closeDelimiter;
+  } else {
+    const metaBlob = new Blob(
+      [
+        delimiter +
+          'Content-Type: application/json; charset=UTF-8\r\n\r\n' +
+          JSON.stringify(metadata) +
+          delimiter +
+          `Content-Type: ${mimeType}\r\n\r\n`
+      ],
+      { type: 'text/plain' }
+    );
+    body = new Blob([metaBlob, content, new Blob([closeDelimiter], { type: 'text/plain' })], {
+      type: `multipart/related; boundary=${boundary}`
+    });
+  }
+
+  const url = existingFileId
+    ? `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(existingFileId)}?uploadType=multipart&fields=id,name,webViewLink`
+    : 'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,webViewLink';
+
+  const response = await fetchWithRateLimitRetry(() =>
+    fetch(url, {
+      method: existingFileId ? 'PATCH' : 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': `multipart/related; boundary=${boundary}`
+      },
+      body
+    })
+  );
+
+  if (!response.ok) {
+    await handleDriveResponseError(response, `Lỗi lưu tệp "${fileName}" lên Google Drive`, false);
+  }
+
+  return await response.json();
 }
 
 /**

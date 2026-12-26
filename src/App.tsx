@@ -105,8 +105,9 @@ import {
 } from './services/firebase';
 import {
   DriveAuthError,
-  createDriveFolder,
-  uploadFileToDrive,
+  upsertFileInSyncFolder,
+  formatSyncClassFolderName,
+  sanitizeDriveFolderName,
   getOrCreateSyncFolder,
   getOrCreateSessionClassSyncFolder,
   uploadExamImageToSyncDrive,
@@ -2291,7 +2292,8 @@ export default function App() {
     appToast(`Đã xuất bảng điểm Excel${formatSuffix ? ` (${lmsFormat.toUpperCase()})` : ''} Lớp ${labelClass} (${targetRecords.length} bài).`, 'success');
   };
 
-  // Export to Google Drive
+  // Export & sync strictly into ONE root folder: OMR_Data_Sync / <Tên đợt> / Lớp <Tên lớp>
+  // (includes exam sheet images, session_data.json, and updated BangDiem_*.csv)
   const handleExportToDrive = async (overrideSessionId?: string, overrideClassName?: string) => {
     if (!canGrade) {
       handleRequireGradingAuth();
@@ -2307,31 +2309,84 @@ export default function App() {
     const labelClass = getExportClassLabel(targetRecords, overrideClassName);
     const targetSession = getExportSession(targetRecords, overrideSessionId);
     const confirmed = await appConfirm({
-      title: 'Đồng bộ lên Google Drive',
-      message: `Đồng bộ bảng điểm Lớp ${labelClass} — Đợt "${targetSession.name}" (${targetRecords.length} bài) lên thư mục Google Drive của bạn?`,
+      title: 'Đồng bộ vào OMR_Data_Sync',
+      message: `Lưu bảng điểm CSV, dữ liệu đợt và toàn bộ ảnh bài thi (${targetRecords.length} bài) vào thư mục duy nhất OMR_Data_Sync / Đợt / Lớp trên Google Drive của bạn?`,
       confirmLabel: 'Đồng bộ ngay',
       cancelLabel: 'Để sau',
       tone: 'primary'
     });
     if (!confirmed) return;
 
-    const pinOk = await verify2FaIfEnabled('Đồng bộ bảng điểm lên Google Drive');
+    const pinOk = await verify2FaIfEnabled('Đồng bộ bảng điểm và ảnh lên Google Drive');
     if (!pinOk) return;
 
     try {
-      const cleanSession = sanitizeFilenamePart(targetSession.name);
-      const cleanClass = sanitizeFilenamePart(labelClass);
-      const folderName = `OMR_${cleanSession}_Lop_${cleanClass}`;
-      const folderId = await createDriveFolder(folderName);
+      // 1. Sync pending records, session_data.json, AND missing exam sheet images into OMR_Data_Sync first
+      const syncResult = await handleSyncPendingToCloud(undefined, {
+        interactiveDrive: true,
+        syncReason: 'drive_export_sync'
+      });
 
-      const csvContent = generateLmsCsv(targetRecords, 'standard', sessions, templates);
-      const csvName = `BangDiem_${cleanSession}_Lop_${cleanClass}.csv`;
-      await uploadFileToDrive(csvName, 'text/csv', csvContent, folderId);
+      // 2. Group target records by (sessionId, className) so each class gets its own clean subfolder inside its session
+      const rootSyncId = await getOrCreateSyncFolder(true);
+      const grouped = new Map<
+        string,
+        { session: ExamSession; className: string; recs: GradedRecord[] }
+      >();
+
+      targetRecords.forEach(rec => {
+        const sid = rec.sessionId || targetSession.id || 'default_session';
+        const sessObj =
+          sessions.find(s => s.id === sid) || {
+            ...targetSession,
+            id: sid,
+            name: rec.sessionName || targetSession.name || 'Đợt chấm'
+          };
+        const clsName = (rec.className || 'Chưa phân lớp').trim();
+        const key = `${sid}::${clsName.toLowerCase()}`;
+        const existing = grouped.get(key);
+        if (existing) {
+          existing.recs.push(rec);
+        } else {
+          grouped.set(key, { session: sessObj, className: clsName, recs: [rec] });
+        }
+      });
+
+      let exportedCsvCount = 0;
+      for (const group of grouped.values()) {
+        const folderId = await getOrCreateSessionClassSyncFolder(
+          rootSyncId,
+          group.session.name,
+          group.className,
+          true
+        );
+        const cleanSession = sanitizeFilenamePart(group.session.name);
+        const cleanClass = sanitizeFilenamePart(group.className);
+        const csvContent = generateLmsCsv(group.recs, 'standard', sessions, templates);
+        const csvName = `BangDiem_${cleanSession}_Lop_${cleanClass}.csv`;
+        await upsertFileInSyncFolder(csvName, 'text/csv', csvContent, folderId, true);
+        exportedCsvCount++;
+      }
+
+      const imgSummary =
+        syncResult && syncResult.syncedImages > 0
+          ? ` • Đã tải thêm ${syncResult.syncedImages} ảnh bài thi.`
+          : '';
+      const warningSuffix = syncResult?.driveWarning
+        ? `\n\nLưu ý ảnh: ${syncResult.driveWarning}`
+        : '';
+      const destPreview =
+        grouped.size === 1
+          ? (() => {
+              const only = Array.from(grouped.values())[0];
+              return `OMR_Data_Sync / ${sanitizeDriveFolderName(only.session.name, 'Đợt chấm', 80)} / ${formatSyncClassFolderName(only.className)}`;
+            })()
+          : `OMR_Data_Sync (${exportedCsvCount} thư mục lớp theo từng đợt)`;
 
       appAlert(
-        `Đã xuất thành công bảng điểm Lớp ${labelClass} (${targetSession.name}) vào thư mục "${folderName}" trên Google Drive!`,
-        'success',
-        'Đồng Bộ Google Drive Thành Công'
+        `Đã lưu ${exportedCsvCount} bảng điểm CSV vào "${destPreview}"${imgSummary}${warningSuffix}`,
+        syncResult?.driveWarning ? 'warning' : 'success',
+        syncResult?.driveWarning ? 'Đồng Bộ Có Lưu Ý' : 'Đồng Bộ Google Drive Thành Công'
       );
     } catch (err: any) {
       console.warn('Drive export note:', err);
@@ -2826,6 +2881,10 @@ export default function App() {
       });
     };
 
+    let failedImageUploads = 0;
+    let missingLocalImages = 0;
+    let lastImageErrorMsg = '';
+
     try {
       // 1. Compress & upload missing exam sheet images in parallel (3 concurrent workers + backoff retry)
       if (syncFolderId && recordsNeedingDriveImage.length > 0) {
@@ -2842,6 +2901,7 @@ export default function App() {
 
             const rawImg = rec.annotatedImgData || (await getProofImage(rec.id));
             if (!rawImg) {
+              missingLocalImages++;
               completedImgCount++;
               continue;
             }
@@ -2892,6 +2952,8 @@ export default function App() {
                 syncFolderId = null;
                 break;
               }
+              failedImageUploads++;
+              lastImageErrorMsg = String(imgErr?.message || imgErr || 'Lỗi tải ảnh');
               console.warn('Sync image upload warning:', imgErr);
             } finally {
               completedImgCount++;
@@ -2914,6 +2976,17 @@ export default function App() {
             () => uploadWorker()
           )
         );
+
+        if (!driveWarning && (failedImageUploads > 0 || missingLocalImages > 0)) {
+          const parts: string[] = [];
+          if (failedImageUploads > 0) {
+            parts.push(`${failedImageUploads} ảnh lỗi tải lên (${lastImageErrorMsg})`);
+          }
+          if (missingLocalImages > 0) {
+            parts.push(`${missingLocalImages} ảnh không còn lưu trong bộ nhớ máy này`);
+          }
+          driveWarning = parts.join(' • ');
+        }
       }
 
       // 2. Push changed sessions + records to BOTH Firestore (metadata/scores) AND Google Drive (session_data.json)
@@ -4213,7 +4286,7 @@ export default function App() {
       <main
         className={
           isScannerDesktopFit
-            ? 'flex-1 max-w-[1440px] w-full mx-auto p-2.5 sm:p-4 lg:py-1.5 lg:px-4 lg:min-h-0 lg:flex lg:flex-col lg:overflow-hidden'
+            ? 'flex-1 max-w-[1600px] w-full mx-auto p-2 sm:p-3 lg:py-1 lg:px-2.5 lg:min-h-0 lg:flex lg:flex-col lg:overflow-hidden'
             : 'flex-1 max-w-7xl w-full mx-auto p-3 sm:p-6 lg:p-6'
         }
       >
